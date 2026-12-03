@@ -3,14 +3,19 @@
 
 Sub:  markers (visualization_msgs/MarkerArray)
       one marker per observed neighbor; only `id` and `pose.position` are used,
-      position expressed in the drone's local frame (drone at origin).
+      position expressed in the drone's local frame (drone at origin). Several
+      cameras may publish here, each with only its own detections: a message
+      updates the neighbors it contains, and a neighbor is dropped after
+      track_timeout without a detection. `id` must be unique per neighbor drone.
 Sub:  fc_vel (geometry_msgs/TwistStamped), optional; drone's own velocity [m/s] in
       twist.linear and angular rate [rad/s] in twist.angular, same body frame (FLU)
       as the markers.
 Sub:  fc_rdy (std_msgs/Bool); true while the flight controller follows velocity
       commands. While it is false (or never received) the command is held at zero
       (anti-windup); when it turns true, the command restarts from fc_vel.
-Pub:  ~/cmd_vel (geometry_msgs/TwistStamped), linear velocity in the drone's local frame.
+Pub:  ~/cmd_vel (geometry_msgs/TwistStamped), linear velocity in the drone's local frame,
+      at control_rate while a neighbor has been detected within `timeout` (one zero
+      command when that lapses, then silence until the next detection).
       twist.angular.z is NOT a rate: it is a relative heading change [rad] (FLU, positive
       = turn left) toward the neighbors' bearing, re-sent with every message; 0 = hold
       the current heading target. The bridge sends it as relative yaw (BODY_FRD, -z).
@@ -65,7 +70,14 @@ class BoidsNode(Node):
         self.damp_meas = p('damp_measured', 0.5).value
         self.max_speed = p('max_speed', 1.0).value          # [m/s]
         self.max_acc = p('max_accel', 2.0).value            # [m/s^2]
-        self.timeout = p('timeout', 1.0).value              # stop if no input [s]
+        self.timeout = p('timeout', 1.0).value              # stop if nothing detected [s]
+        # drop a neighbor not detected for this long; until then it acts on its
+        # filter prediction (several cameras publish separately, so one message
+        # holds only some neighbors)
+        self.track_timeout = p('track_timeout', 0.3).value  # [s]
+        # the command is computed on a timer from all live tracks, so the output
+        # rate does not depend on how many cameras publish markers
+        self.rate = p('control_rate', 30.0).value           # [Hz]
         # yaw tracking: the FC adds each relative heading change onto its own heading
         # target, so the turn rate is (step / message interval). Sending
         # yaw_gain * bearing * dt makes the gain a rate gain [1/s], independent of the
@@ -80,8 +92,9 @@ class BoidsNode(Node):
         self.require_rdy = p('require_fc_ready', True).value
 
         self.vel = np.zeros(3)   # current commanded velocity (local frame)
-        self.tracks = {}         # id -> (filtered position, filtered neighbor velocity, time)
-        self.last_t = None
+        self.tracks = {}         # id -> Track
+        self.last_t = None       # time of the last control step
+        self.t_det = None        # time of the last detection (None: stopped, waiting)
         self.omega = np.zeros(3)  # own body rate [rad/s]
         self.v_meas = np.zeros(3)  # own velocity [m/s]
         self.fc_t = None           # time of last fc_vel
@@ -93,7 +106,7 @@ class BoidsNode(Node):
         self.create_subscription(MarkerArray, 'markers', self.on_neighbors, qos)
         self.create_subscription(TwistStamped, 'fc_vel', self.on_fc_vel, qos)
         self.create_subscription(Bool, 'fc_rdy', self.on_fc_rdy, qos)
-        self.create_timer(0.1, self.watchdog)
+        self.create_timer(1.0 / self.rate, self.step)
 
     def on_fc_vel(self, msg: TwistStamped):
         a, v = msg.twist.angular, msg.twist.linear
@@ -107,41 +120,74 @@ class BoidsNode(Node):
     def fc_ready(self):
         return self.rdy or not self.require_rdy
 
-    def on_neighbors(self, msg: MarkerArray):
-        now = self.get_clock().now().nanoseconds * 1e-9
-        dt = 0.0 if self.last_t is None else min(now - self.last_t, self.timeout)
-        self.last_t = now
-        # no (recent) fc_vel -> assume the frame does not rotate and we are not moving
+    def own_motion(self, now):
+        """(body rate, own velocity, fc_vel fresh); without a recent fc_vel assume the
+        frame does not rotate and we are not moving"""
         fc_ok = self.fc_t is not None and now - self.fc_t < self.timeout
-        w = self.omega if fc_ok else np.zeros(3)
-        va = self.v_meas if fc_ok else np.zeros(3)
+        if not fc_ok:
+            return np.zeros(3), np.zeros(3), False
+        return self.omega, self.v_meas, True
 
-        pos, nb_vel, tracks = [], [], {}
+    def predict(self, tr, now, w, va):
+        """alpha-beta prediction of a track to `now`, on the neighbor's own velocity u
+        (body axes): q moves with the relative velocity u - va in a frame rotating at w
+        (q and u rotate by -w x)"""
+        h = now - tr.t
+        if h > 0.0:
+            tr.q = tr.q + (tr.u - va - np.cross(w, tr.q)) * h
+            tr.u = tr.u - np.cross(w, tr.u) * h
+            tr.t = now
+
+    def on_neighbors(self, msg: MarkerArray):
+        """update the tracks of the neighbors in this message (one camera's detections)"""
+        now = self.get_clock().now().nanoseconds * 1e-9
+        w, va, _ = self.own_motion(now)
         for m in msg.markers:
             if m.action != Marker.ADD:
                 continue
             z = np.array([m.pose.position.x, m.pose.position.y, m.pose.position.z])
-            q, u, valid_v = z, va.copy(), False   # new track: assume it moves with us
-            if m.id in self.tracks:
-                q0, u0, t0 = self.tracks[m.id]
-                h = now - t0
-                if 0.0 < h < self.timeout:
-                    # alpha-beta filter on the neighbor's own velocity u (body axes):
-                    # predict q with the relative velocity u - va in a frame rotating at w
-                    # (q and u rotate by -w x), correct with the residual
-                    q_pred = q0 + (u0 - va - np.cross(w, q0)) * h
-                    u_pred = u0 - np.cross(w, u0) * h
-                    r = z - q_pred
-                    q = q_pred + self.alpha * r
-                    u = u_pred + (self.beta / h) * r
-                    valid_v = True
-            tracks[m.id] = (q, u, now)
-            if np.linalg.norm(q) > self.radius:
+            tr = self.tracks.get(m.id)
+            h = None if tr is None else now - tr.t_meas
+            if h is not None and 0.0 < h < self.track_timeout:
+                self.predict(tr, now, w, va)
+                r = z - tr.q
+                tr.q = tr.q + self.alpha * r
+                # h floor: a detection right after another (e.g. two cameras seeing
+                # the same neighbor) would otherwise turn noise into a velocity jump
+                tr.u = tr.u + (self.beta / max(h, 0.03)) * r
+                tr.has_v = True
+                tr.t_meas = now
+            elif h is None or h > 0.0:
+                self.tracks[m.id] = Track(z, va.copy(), now)   # new: assume it moves with us
+            self.t_det = now
+
+    def step(self):
+        """control update from all live tracks (timer, control_rate)"""
+        now = self.get_clock().now().nanoseconds * 1e-9
+        # cap dt: after a stall one late step would bypass max_accel / max_yaw_rate
+        dt = 0.0 if self.last_t is None else min(now - self.last_t, 0.1)
+        self.last_t = now
+        if self.t_det is None:
+            return                       # nothing seen yet / stopped: stay silent
+        if now - self.t_det > self.timeout:
+            # watchdog: nothing detected for `timeout` -> stop and wait
+            self.vel = np.zeros(3)
+            self.tracks.clear()
+            self.t_det = None
+            self.publish(self.vel)
+            return
+        w, va, fc_ok = self.own_motion(now)
+
+        self.tracks = {i: tr for i, tr in self.tracks.items()
+                       if now - tr.t_meas < self.track_timeout}
+        pos, nb_vel = [], []
+        for tr in self.tracks.values():
+            self.predict(tr, now, w, va)
+            if np.linalg.norm(tr.q) > self.radius:
                 continue
-            pos.append(q)
-            if valid_v:
-                nb_vel.append(u)
-        self.tracks = tracks
+            pos.append(tr.q)
+            if tr.has_v:
+                nb_vel.append(tr.u)
 
         acc = np.zeros(3)
         yaw = 0.0
@@ -152,8 +198,7 @@ class BoidsNode(Node):
                 # turn toward the neighbors' horizontal bearing
                 rate = np.clip(self.yaw_gain * np.arctan2(c[1], c[0]),
                                -self.max_yaw_rate, self.max_yaw_rate)
-                # cap dt: after a gap one late step would bypass max_yaw_rate
-                yaw = float(rate * min(dt, 0.1))
+                yaw = float(rate * dt)
             acc += self.w_coh * np.array([c[0], c[1], 0.0])     # horizontal cohesion
             acc[2] += self.w_height * c[2]                      # height matching
             d = np.linalg.norm(P, axis=1)
@@ -187,14 +232,6 @@ class BoidsNode(Node):
         self.following = ready
         self.publish(self.vel, yaw)
 
-    def watchdog(self):
-        now = self.get_clock().now().nanoseconds * 1e-9
-        if self.last_t is not None and now - self.last_t > self.timeout:
-            self.vel[:] = 0.0
-            self.last_t = None
-            self.tracks.clear()
-            self.publish(self.vel)
-
     def publish(self, v, yaw=0.0):
         t = TwistStamped()
         t.header.frame_id = "body"
@@ -202,6 +239,13 @@ class BoidsNode(Node):
         t.twist.linear.x, t.twist.linear.y, t.twist.linear.z = map(float, v)
         t.twist.angular.z = float(yaw)
         self.pub.publish(t)
+
+
+class Track:
+    """one neighbor: filtered position q and ground velocity u (body axes) at time t;
+    t_meas = last detection; has_v once u has been corrected by a second detection"""
+    def __init__(self, q, u, t):
+        self.q, self.u, self.t, self.t_meas, self.has_v = q, u, t, t, False
 
 
 def clamp(v, limit):

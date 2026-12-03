@@ -5,7 +5,7 @@ actual heading lags attitude target. Linear vel: world first-order lag.
 Markers 21 Hz, image delay LI, cmd latency LC, FOV +-30 deg, range 2.7 m.
 Was used to pick yaw_gain 1.5 /s and max_yaw_rate (2026-11-23)."""
 import sys, numpy as np, rclpy
-from replay import node_class
+from replay import node_class, node_timer
 BoidsNode = node_class()
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -33,6 +33,7 @@ def run(b_traj, k, slew_deg=60.0, T=25.0, dt=0.0025, LI=0.08, LC=0.06, tau_v=0.3
     psi = psi_t = tau = rt = 0.0; off = 0.0; vcmd_w = np.zeros(2)
     hist = []  # (t, pa, psi, pb)
     next_m, oi = 0.0, 0
+    period, tick = node_timer(node); next_s = 0.0
     n_out = n = 0; bear, psis = [], []
     for i in range(int(T / dt)):
         t = i * dt; clk.t = t
@@ -65,8 +66,7 @@ def run(b_traj, k, slew_deg=60.0, T=25.0, dt=0.0025, LI=0.08, LC=0.06, tau_v=0.3
                 m = Marker(); m.id = 1; m.action = Marker.ADD
                 m.pose.position.x, m.pose.position.y = float(rel[0]), float(rel[1])
                 ma.markers.append(m); node.on_neighbors(ma)
-            elif node.last_t is not None and t - node.last_t > node.timeout:
-                node.watchdog()
+        if t >= next_s: next_s += period; tick()
         # truth metrics
         relt = R(-psi) @ (pb - pa); at = np.degrees(np.arctan2(relt[1], relt[0]))
         vis = np.linalg.norm(relt) < 2.7 and relt[0] > 0 and abs(at) < 30

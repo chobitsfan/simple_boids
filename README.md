@@ -1,8 +1,8 @@
 # boids_node
 
 A minimal Reynolds boids controller for a single drone. It runs as a ROS 2 (Jazzy) Python node
-on the wingman's companion computer. Each time the camera reports the neighbors' positions,
-the node computes cohesion, separation, alignment and height matching. It turns those into a
+on the wingman's companion computer. It tracks the neighbors that its cameras report and, at a
+fixed rate, computes cohesion, separation, alignment and height matching. It turns those into a
 body-frame velocity command, plus a heading change that keeps the neighbors centred in the
 camera view.
 
@@ -35,11 +35,15 @@ restart the node instead.
 
 ## How the command is built
 
-Each time markers arrive:
+Each `markers` message updates the tracks of the neighbors it contains. Several cameras can
+publish to the same topic, each with only its own detections; the marker `id` must be unique per
+neighbor drone and the same in every camera. Then, every `1/control_rate` seconds, using all live
+tracks:
 
 1. **Filter.** Each neighbor's position is tracked with an alpha-beta filter, which also estimates
    that neighbor's own ground velocity `u`. The prediction accounts for our velocity and rotation
-   from `fc_vel`.
+   from `fc_vel`. Each step predicts every track to the current time. A track not detected for
+   `track_timeout` is dropped.
 2. **Acceleration.** The rules give an acceleration:
    ```
    acc = w_cohesion · centroid_xy                                 (pull toward neighbors)
@@ -119,7 +123,9 @@ filtering.
 
 | Parameter | Default | Unit | What it does |
 |---|---|---|---|
-| `timeout` | 1.0 | s | If no markers arrive for this long, the command goes to zero (hover) and the tracks are cleared. It is also the maximum age of `fc_vel` that is still used. |
+| `timeout` | 1.0 | s | If no neighbor is detected for this long, one zero command (hover) is sent, the tracks are cleared and the node stays silent until the next detection. Empty `markers` messages don't count as detections. It is also the maximum age of `fc_vel` that is still used. |
+| `track_timeout` | 0.3 | s | A neighbor not detected for this long is dropped. Until then it acts through its filter prediction. |
+| `control_rate` | 30.0 | Hz | Rate of the control step and of `cmd_vel`, independent of how many cameras publish. |
 | `require_fc_ready` | true | bool | Hold the command at zero while `fc_rdy` is false. When Guided starts, the command continues from the measured velocity instead of a stale one (anti-windup). Set it to false only for bench tests without the bridge. |
 
 ## Known limitations
@@ -129,8 +135,6 @@ filtering.
   away, detection stops, and after `timeout` we stop and wait.
 - **Pitch moves the neighbor in the image.** Nose-down pitch moves it up in the image, and strong
   pitch (> 6°) can push it out of the vertical view.
-- **Track resets.** A track keeps only the ids seen in the current message, so a frame that misses
-  an id resets that neighbor's velocity estimate.
 
 ## Analysis and simulation
 

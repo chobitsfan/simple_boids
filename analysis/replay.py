@@ -28,32 +28,45 @@ def replay(tag, params={}, node_file=None):
     clk = Clock(); n.get_clock = lambda: clk; out, terms = [], []
     n.publish = lambda v, yaw=0.0: out.append((clk.t, *v, yaw))
     ev = [(t - c0, 'm', t) for t in np.unique(mk[:, 0])] + [(r[0] - c0, 'f', r) for r in fv] + [(r[0] - c0, 'r', r[1]) for r in rdy]
-    ev.sort(key=lambda e: e[0]); wd = -1
+    ev.sort(key=lambda e: e[0]); period, tick = node_timer(n); wd = -1
     for t, k, d in ev:
-        while wd <= t: clk.t = wd; n.watchdog(); wd += 0.1
+        while wd <= t:
+            clk.t = wd; tick()
+            if hasattr(n, 'step'): terms.append((wd, *rule_terms(n).ravel()))
+            wd += period
         clk.t = t
         if k == 'm':
             ma = MarkerArray()
             for r in mk[mk[:, 0] == d]:
+                if r[1] < 0: continue   # empty message
                 m = Marker(); m.id = int(r[1]); m.action = int(r[5]); m.pose.position.x, m.pose.position.y, m.pose.position.z = map(float, r[2:5]); ma.markers.append(m)
             n.on_neighbors(ma)
-            # decompose rule terms from the updated tracks
-            Q = [q for q, v, _ in n.tracks.values() if np.linalg.norm(q) <= n.radius]
-            tr = np.zeros((4, 3))
-            if Q:
-                Pq = np.array(Q); cc = Pq.mean(0); tr[0] = n.w_coh * np.r_[cc[0], cc[1], 0]; tr[1, 2] = n.w_height * cc[2]
-                dd = np.linalg.norm(Pq, axis=1); cl = (dd > 1e-6) & (dd < n.sep_dist)
-                if cl.any(): s = (-Pq[cl] / dd[cl, None] ** 2).sum(0); s[2] = 0; tr[2] = n.w_sep * s
-            tr[3] = acc_ali(n)
-            terms.append((t, *tr.ravel()))
+            if not hasattr(n, 'step'): terms.append((t, *rule_terms(n).ravel()))
         elif k == 'f':
             x = TwistStamped(); x.twist.linear.x, x.twist.linear.y, x.twist.linear.z = map(float, d[1:4]); x.twist.angular.x, x.twist.angular.y, x.twist.angular.z = map(float, d[4:7]); n.on_fc_vel(x)
         else: n.on_fc_rdy(Bool(data=bool(d)))
     n.destroy_node()
     return np.array(out), np.array(terms)
+def node_timer(n):
+    """(period, callback) of the node's timer: control step since 2026-12 (several
+    cameras), a 0.1 s watchdog in older versions (they computed on every message)"""
+    return (1.0 / n.rate, n.step) if hasattr(n, 'step') else (0.1, n.watchdog)
+def live(n):
+    """(position, velocity estimate) of the tracks within neighbor_radius"""
+    qu = [(tr.q, tr.u) if hasattr(tr, 'q') else tr[:2] for tr in n.tracks.values()]
+    return [x for x in qu if np.linalg.norm(x[0]) <= n.radius]
+def rule_terms(n):
+    """rule terms (cohesion, height, separation, alignment) from the current tracks"""
+    tr = np.zeros((4, 3)); Q = live(n)
+    if Q:
+        Pq = np.array([q for q, _ in Q]); cc = Pq.mean(0); tr[0] = n.w_coh * np.r_[cc[0], cc[1], 0]; tr[1, 2] = n.w_height * cc[2]
+        dd = np.linalg.norm(Pq, axis=1); cl = (dd > 1e-6) & (dd < n.sep_dist)
+        if cl.any(): s = (-Pq[cl] / dd[cl, None] * (1 / dd[cl, None] - 1 / n.sep_dist)).sum(0); s[2] = 0; tr[2] = n.w_sep * s
+        tr[3] = acc_ali(n)
+    return tr
 def acc_ali(n):
     """alignment term as the current node computes it (u = neighbor velocity estimate)"""
-    U = [u for q, u, _ in n.tracks.values() if np.linalg.norm(q) <= n.radius]
+    U = [u for _, u in live(n)]
     if not U: return np.zeros(3)
     va = n.v_meas; m = getattr(n, 'damp_meas', 1.0)
     return n.w_ali * (np.mean(U, 0) - (m * va + (1 - m) * n.vel))

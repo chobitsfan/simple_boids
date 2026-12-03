@@ -11,6 +11,10 @@ and the user flies again.
 - **Camera on A:** WhyCon marker detection at ~21 Hz, about 0.04 s delay and ~1 cm depth noise.
   The field of view is about ±30° horizontal and ±20° vertical, and detection works out to ~3 m.
   Detections arrive as `markers` (MarkerArray, B's position in A's body frame, FLU).
+- **Three cameras per drone (from 2026-12):** forward, left and right. All three publish to the
+  same `markers` topic, each message holding only that camera's detections, already transformed
+  into the body frame. Marker ids are unique per drone and the same in every camera. More than
+  two drones, in any formation, are planned.
 - **The marker is on B's back.** It is detected 97–100% of the time when B's heading is within
   ±60° of the line of sight from A, and 0% when A sees B from the side (60–120°). This caused the
   26.7 s loss on 11-25 14:02.
@@ -72,8 +76,15 @@ and the user flies again.
     instead of spinning until `GUID_TIMEOUT`.
 - **Anti-windup:** while `fc_rdy` is false, the command is zero. On entering Guided, it restarts
   from the measured velocity (`require_fc_ready`).
-- **Watchdog:** after `timeout` (1 s) with no markers, the command goes to zero and the tracks are
-  cleared, so A stops and waits.
+- **Tracks and timing:** a `markers` message updates only the tracks it contains; a track is
+  dropped after `track_timeout` (0.3 s) without a detection. The command is computed on a
+  `control_rate` (30 Hz) timer from all live tracks, each predicted to the current time.
+  Computing once per message, from that message alone, broke with three cameras: each message
+  wiped the other cameras' tracks, so alignment (the damping) never got a velocity estimate,
+  and every rule acted at about a third of its weight. In the sim with `--cams 3 --empty`, the
+  old node let B come within 0.75 m and lost it in the weave.
+- **Watchdog:** after `timeout` (1 s) with no detection (empty messages don't count), one zero
+  command is sent and the tracks are cleared, so A stops and waits.
 
 ### Ideas already rejected
 
@@ -129,7 +140,8 @@ python3 $A/sim_closed_loop.py --tau 0.10,0.08,0.28 --delay 0.30,0.36,0.30 damp_m
 - marker visibility against leader heading;
 - yaw tracking.
 
-`sim_closed_loop.py` runs the real node against the fitted response and adds gusts. Without gusts,
+`sim_closed_loop.py` runs the real node against the fitted response and adds gusts
+(`--cams 3 [--empty]` models three cameras publishing in turn). Without gusts,
 a marginal loop looks stable. Use `--node old.py` to compare against another version
 (`git show <rev>:boids_node.py > old.py`). `replay.py` replays a flight's inputs through any node
 version. `sim_yaw.py` simulates the 2D heading loop.
@@ -145,8 +157,10 @@ version. `sim_yaw.py` simulates the 2D heading loop.
 4. **`max_speed` 1.0 is below the leader's p90 of 1.1 m/s.** Try about 1.5 in the sim first.
 5. **Pitch-induced vertical exits** (every remaining one had pitch > 6°): tilt the camera, add a
    gimbal, or compensate for pitch.
-6. **`tracks` keeps only the ids seen in the current message,** so a frame that misses an id resets
-   its velocity estimate.
+6. **Yaw with three cameras and N drones:** turning toward the centroid only fits one leader ahead.
+   Planned: align heading with the command velocity (speed-gated, soft angle gate out to about
+   ±135°), plus a small term that keeps each neighbor near a camera axis (0°, ±90°), because
+   blind spots at 30–60° hide the usual V/echelon neighbor. Needs an N-drone, 3-camera sim first.
 7. **Bridge:** add `armed && !landed` to `fc_rdy` (left out on purpose for handheld tests), and fix
    the shared `buf` that is reused for sends inside parsing.
 
