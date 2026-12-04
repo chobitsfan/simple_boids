@@ -13,7 +13,7 @@ the origin.
 
 | | Topic | Type | Content |
 |---|---|---|---|
-| Sub | `markers` | `visualization_msgs/MarkerArray` | One marker per detected neighbor. Only `id`, `action` and `pose.position` are used. Position is in the body frame. |
+| Sub | `markers` | `visualization_msgs/MarkerArray` | One marker per detected neighbor. Only `id`, `action` and `pose.position` are used. Position is in the body frame. Markers with id 0 are ignored. |
 | Sub | `fc_vel` | `geometry_msgs/TwistStamped` | Our velocity (`linear`, m/s) and body rate (`angular`, rad/s), FLU. Optional, but needed for good damping and rotation compensation. |
 | Sub | `fc_rdy` | `std_msgs/Bool` | True while the flight controller follows commands (Guided). |
 | Pub | `~/cmd_vel` → `/boids/cmd_vel` | `geometry_msgs/TwistStamped` | `linear`: velocity command, FLU. `angular.z`: **relative heading change in radians, not a rate** (positive = turn left; 0 = hold heading). |
@@ -107,7 +107,7 @@ Keep the product at about 1.5 or less unless the drone's response gets faster.
 | Parameter | Default | Unit | What it does |
 |---|---|---|---|
 | `yaw_gain` | 1.5 | 1/s | Turn rate per radian of bearing: a neighbor 10° off-centre gives about 15°/s. Lower it (e.g. 1.0) if the heading swings back and forth around the neighbor. 0 disables yaw tracking (it sends 0 = hold). |
-| `max_yaw_rate` | 0.5 | rad/s | Turn-rate cap (29°/s). Keep it below ArduPilot's `ATC_RATE_WPY_MAX` (60°/s). The step per message is also capped at `max_yaw_rate × 0.1 s`. |
+| `max_yaw_rate` | 0.5 | rad/s | Turn-rate cap (29°/s). Keep it below ArduPilot's `ATC_RATE_WPY_MAX` (30°/s in the 2026-11-25 and 12-04 logs). The step per message is also capped at `max_yaw_rate × 0.1 s`. |
 
 ### Filter
 
@@ -130,9 +130,10 @@ filtering.
 
 ## Known limitations
 
-- **Narrow detection angle on the leader.** The marker is on the leader's back, so it is detected
-  only when the leader's heading is within about ±60° of the line from us. When the leader turns
-  away, detection stops, and after `timeout` we stop and wait.
+- **No marker on the leader's front.** With one marker on its back, the leader was detected only
+  when its heading was within about ±60° of the line from us. Since 2026-12-04 it also carries
+  side markers with the same id, and it was detected side-on as well. If we see its front,
+  detection stops, and after `timeout` we stop and wait.
 - **Pitch moves the neighbor in the image.** Nose-down pitch moves it up in the image, and strong
   pitch (> 6°) can push it out of the vertical view.
 

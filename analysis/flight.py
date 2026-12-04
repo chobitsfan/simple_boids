@@ -23,8 +23,11 @@ def load(tag, binf):
     T = lambda tb: tb + off - c0
     x = b['XKF1']; tx = T(x[:, 0]); x[:, 9] = np.degrees(np.unwrap(np.radians(x[:, 9])))
     X = lambda t: np.array([np.interp(t, tx, x[:, k]) for k in range(1, 10)])
-    mk = np.load(tag + '_markers.npy'); id1 = mk[:, 1] == 1; tm = mk[id1, 0] - c0; P = mk[id1, 2:5]
-    return dict(b=b, c=c, c0=c0, T=T, G=T(G), L=T(L), X=X, tm=tm, P=P, off=off, gu_err=err(off), mk=mk)
+    # the leader is the most frequent marker id (it was 1 until 2026-11, 2 from 2026-12-04;
+    # other ids are rare misreads)
+    mk = np.load(tag + '_markers.npy'); ids, n = np.unique(mk[:, 1], return_counts=True); lid = ids[np.argmax(n)]
+    sel = mk[:, 1] == lid; tm = mk[sel, 0] - c0; P = mk[sel, 2:5]
+    return dict(b=b, c=c, c0=c0, T=T, G=T(G), L=T(L), X=X, tm=tm, P=P, off=off, gu_err=err(off), mk=mk, lid=lid)
 def geometry(D, label):
     tm, P, X, G, L = D['tm'], D['P'], D['X'], D['G'], D['L']
     g = (tm > G + 1) & (tm < L - 0.5); tm, P = tm[g], P[g]
@@ -43,12 +46,12 @@ def geometry(D, label):
     print('  out of view: %.0f%% of time, %d gaps >0.3 s, longest %.1f s, gaps >1.0 s: %d' % (100 * gaps[big].sum() / dur, len(big), gaps.max(), (gaps > 1.0).sum()))
     at = lambda i: (el[i], pitch[i], az[i], dz[i])
     lossv = np.array([at(i) for i in big]) if len(big) else np.zeros((0, 4))
-    print('  at loss: vertical exits (|el|>15) %d, of which A pitch >6 deg %d; side exits (|az|>25) %d; range (d>2.5) %d' % (
+    print('  at loss: vertical exits (|el|>15) %d, of which wingman pitch >6 deg %d; side exits (|az|>25) %d; range (d>2.5) %d' % (
         (abs(lossv[:, 0]) > 15).sum(), ((abs(lossv[:, 0]) > 15) & (abs(lossv[:, 1]) > 6)).sum(), (abs(lossv[:, 2]) > 25).sum(), sum(d[i] > 2.5 for i in big)))
-    print('  height of B above A: p5 %+.2f median %+.2f p95 %+.2f m, |dz| rms %.2f' % (*np.percentile(dz, [5, 50, 95]), np.sqrt(np.mean(dz**2))))
-    print('  camera elevation of B: p5 %+.0f median %+.0f p95 %+.0f deg; A pitch p5 %+.1f p95 %+.1f' % (*np.percentile(el, [5, 50, 95]), *np.percentile(pitch, [5, 95])))
+    print('  height of leader above wingman: p5 %+.2f median %+.2f p95 %+.2f m, |dz| rms %.2f' % (*np.percentile(dz, [5, 50, 95]), np.sqrt(np.mean(dz**2))))
+    print('  camera elevation of leader: p5 %+.0f median %+.0f p95 %+.0f deg; wingman pitch p5 %+.1f p95 %+.1f' % (*np.percentile(el, [5, 50, 95]), *np.percentile(pitch, [5, 95])))
     print('  distance: min %.2f p5 %.2f median %.2f p95 %.2f; time <1.5 m %.1f s; approaches <1.8 m: %d' % (d.min(), *np.percentile(d, [5, 50, 95]), (np.diff(tm, append=tm[-1]) * (d < 1.5)).sum(), len(mins)))
-    print('  B speed: horizontal median %.2f p90 %.2f max %.2f; vertical median %.2f p90 %.2f max %.2f m/s' % (np.median(vbh), np.percentile(vbh, 90), max(vbh), np.median(vbz), np.percentile(vbz, 90), max(vbz)))
+    print('  leader speed: horizontal median %.2f p90 %.2f max %.2f; vertical median %.2f p90 %.2f max %.2f m/s' % (np.median(vbh), np.percentile(vbh, 90), max(vbh), np.median(vbz), np.percentile(vbz, 90), max(vbz)))
     return dict(tm=tm, d=d, el=el, az=az, dz=dz, pitch=pitch, big=big, gaps=gaps, pbz=pb[:, 2], paz=S[:, 2])
 
 R_E = 6378137.0

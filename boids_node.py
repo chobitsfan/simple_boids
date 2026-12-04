@@ -6,7 +6,9 @@ Sub:  markers (visualization_msgs/MarkerArray)
       position expressed in the drone's local frame (drone at origin). Several
       cameras may publish here, each with only its own detections: a message
       updates the neighbors it contains, and a neighbor is dropped after
-      track_timeout without a detection. `id` must be unique per neighbor drone.
+      track_timeout without a detection. `id` must be unique per neighbor drone; a drone
+      may carry several markers with its id (only the first per message is used).
+      Markers with id 0 are ignored.
 Sub:  fc_vel (geometry_msgs/TwistStamped), optional; drone's own velocity [m/s] in
       twist.linear and angular rate [rad/s] in twist.angular, same body frame (FLU)
       as the markers.
@@ -143,8 +145,8 @@ class BoidsNode(Node):
         now = self.get_clock().now().nanoseconds * 1e-9
         w, va, _ = self.own_motion(now)
         for m in msg.markers:
-            if m.action != Marker.ADD:
-                continue
+            if m.action != Marker.ADD or m.id == 0:
+                continue                 # id 0 is ignored
             z = np.array([m.pose.position.x, m.pose.position.y, m.pose.position.z])
             tr = self.tracks.get(m.id)
             h = None if tr is None else now - tr.t_meas

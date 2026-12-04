@@ -78,13 +78,13 @@ def static(az_deg, d=2.0):
     p = d * np.array([np.cos(np.radians(az_deg)), np.sin(np.radians(az_deg))])
     return lambda t: p
 
-def cross(v=0.5, d=2.0):           # B slides left in A's initial frame
+def cross(v=0.5, d=2.0):           # leader slides left in the wingman's initial frame
     return lambda t: np.array([d, v * min(t, 8.0)])
 
-def orbit(rad=2.0, w=0.25):        # B circles A's start point (A must rotate to keep it)
+def orbit(rad=2.0, w=0.25):        # leader circles the wingman's start point (wingman must rotate)
     return lambda t: rad * np.array([np.cos(w * t), np.sin(w * t)])
 
-def turn(v=0.5, d=2.0):            # B flies forward then turns 90 deg left over 4 s
+def turn(v=0.5, d=2.0):            # leader flies forward then turns 90 deg left over 4 s
     def f(t):
         if t < 3: return np.array([d + v * t, 0.0])
         a = min((t - 3) / 4, 1) * np.pi / 2; r = v * 4 / (np.pi / 2)
