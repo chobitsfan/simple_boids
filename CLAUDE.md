@@ -1,35 +1,43 @@
 # boids_test
 
 `boids_node.py` is a single-file ROS 2 (Jazzy, Python) Reynolds boids controller. It runs on
-the **wingman**, a quadcopter that follows the **leader**, which a human flies manually. The
-cameras are on the wingmen; the wingman sees the leader and commands its own body-frame
-velocity and heading.
+every **wingman**. The flock is one **leader**, which a human flies manually and which runs no
+node, and several wingmen. There is no formation: each wingman flocks with every drone it sees
+(leader and other wingmen alike) and commands its own body-frame velocity and heading.
 The work is iterative: the user flies, sends the logs, we analyze, fix, simulate, commit,
 and the user flies again.
 
 ## Setup
 
-- **Camera on the wingman:** WhyCon marker detection at ~21 Hz, about 0.04 s delay and ~1 cm depth noise.
-  The field of view is about ±30° horizontal and ±20° vertical, and detection works out to ~3 m.
-  Detections arrive as `markers` (MarkerArray, the leader's position in the wingman's body frame, FLU).
-- **Three cameras per drone (from 2026-12):** forward, left and right. All three publish to the
-  same `markers` topic, each message holding only that camera's detections, already transformed
-  into the body frame. Marker ids are unique per drone and the same in every camera. More than
-  two drones, in any formation, are planned.
-- **Leader markers.** Until 11-25 the leader had one marker, on its back: detected 97–100% of
-  the time when the leader's heading is within ±60° of the line of sight from the wingman, and 0% from the side (60–120°).
-  This caused the 26.7 s loss on 11-25 14:02. **From 12-04 the leader has three markers with the same id
-  (2): tail, left and right side.** On 12-04 the wingman saw the leader side-on (heading vs line of sight −120..−90°)
-  for about 18 s with 100% detection; the other side (+60..+120°) was not sampled. The leader's front
-  has no marker. Two of the leader's markers are in the same message 13% of the time, about 0.12 m apart; the
-  node uses the first and ignores the second.
+- **Flock (from 2026-12-07):** one human-flown leader and several wingmen, all carrying the same
+  cameras and markers. The node does not know which neighbor is the leader and treats all alike.
+- **Cameras: four per drone (from 2026-12-07),** at 0°, 90°, 180° and 270° (front, left, back,
+  right), each about 80° horizontal × 50° vertical (±40° / ±25°). Horizontal coverage is 320°:
+  four blind wedges about 10° wide at ±45° and ±135°, plus everything more than 25° above or
+  below the horizon (a drone directly above or below is never seen). Neighboring views do not
+  overlap, so one drone is normally in one camera at a time.
+  - All cameras publish to the same `markers` topic, each message holding only that camera's
+    detections, already transformed into the body frame (FLU).
+  - WhyCon detection was ~21 Hz per camera, about 0.04 s delay and ~1 cm depth noise, out to
+    ~3 m, with the old ±30° × ±20° lenses. **Range and noise with the 80° lenses are not yet
+    measured**; with the same sensor, a wider lens shortens the range.
+  - History: one forward camera until 12-04 (all flight data so far); a forward/left/right
+    three-camera layout was planned for 2026-12 and never flown.
+- **Markers: four per drone (from 2026-12-07):** tail, left, right and front, all with the drone's
+  id. Ids differ between drones. A drone is a neighbor with the id of its markers.
+  - History: until 11-25 the leader had one marker, on its back: detected 97–100% of the time
+    when its heading was within ±60° of the line of sight, 0% from the side (the 26.7 s loss on
+    11-25 14:02). On 12-04 it had tail and side markers (id 2) and was seen side-on for about
+    18 s with 100% detection. Two of its markers were in the same message 13% of the time,
+    about 0.12 m apart; the node uses the first and ignores the second.
 - **WhyCon misreads ids now and then:** 7 of 3678 detections on 12-04 (ids 0 and 1), always in a
   message that also held the leader's real id. Five were its second marker read as id 1; two had the wrong
   range (0.6 m short of the leader). Each became a phantom neighbor for `track_timeout`, and separation
   from it kicked the command by up to 0.5 m/s. The node ignores id 0 (user's
-  decision, 2026-12-04); otherwise misreads are not handled in `boids_node.py`: don't add other
+  decision, 2026-12-04), so no drone may carry id 0. With several drones a misread can also
+  hit another drone's real id. Otherwise misreads are not handled in `boids_node.py`: don't add other
   id filtering or track confirmation there.
-- **Bridge:** `mav_ros2/my_mav_ros2.cpp`. It runs on the wingman's companion computer, is untracked here,
+- **Bridge:** `mav_ros2/my_mav_ros2.cpp`. It runs on each wingman's companion computer, is untracked here,
   and is the user's code. It converts `/boids/cmd_vel` into `SET_POSITION_TARGET_LOCAL_NED` with
   `MAV_FRAME_BODY_FRD` and type_mask `0x9C7` (velocity + yaw, yaw rate ignored), sending
   velocity `(x, -y, -z)` and yaw `-angular.z`. It publishes:
@@ -110,6 +118,9 @@ and the user flies again.
 
 ## Measured wingman response (refit every flight; it changes)
 
+All rows are the one wingman flown so far. With several wingmen, fit and record each one
+separately (by `MAV_SYSID`): frames and tunes differ.
+
 | Flight | x | y | z |
 |---|---|---|---|
 | 11-19 (`PSC_JERK_NE` 5) | 0.82 + 0.12 s | 1.00 + 0.18 s | – |
@@ -165,31 +176,55 @@ version. `sim_yaw.py` simulates the 2D heading loop.
 
 ## Open items (most useful first)
 
-1. **`PSC_JERK_NE` is 5 in the 12-04 log** (10 on 11-25). The x response slowed to 0.68 s, and
+Items 1–5 come from the 2026-12-07 setup (several wingmen, four 80° cameras, four markers); none
+of it has been flown or simulated yet.
+
+1. **ROS isolation between wingmen.** Every wingman uses the same topic names (`markers`,
+   `fc_vel`, `fc_rdy`, `/boids/cmd_vel`). If the companions share a network and `ROS_DOMAIN_ID`,
+   each node also receives the other wingmen's markers and velocities, and each bridge the other
+   nodes' commands. Give each drone its own domain id, or set
+   `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, and check with `ros2 topic info -v` before the
+   first flight with two wingmen.
+2. **An N-drone sim.** `sim_closed_loop.py` and `sim_yaw.py` model one wingman, one leader and
+   the old ±30° × ±20° cameras. Needed: one scripted leader and several wingmen, each running the
+   node with its own fitted response, four ±40° × ±25° cameras with the 10° wedges, yaw, gusts,
+   and misreads. Report the closest approach between any two drones, not only to the leader.
+3. **Yaw.** The node turns toward the centroid of the neighbors ahead (`c[0] > 0`), which only
+   fits one leader in front of one camera. With four cameras the only job of yaw is to keep every
+   neighbor out of the wedges at ±45° and ±135°. The wedges repeat every 90°, so no turn larger
+   than 45° is ever needed. Each neighbor rules out a window of about 10° + 2 × margin per 90°,
+   so with a 5° margin a heading that clears all of them exists for up to about four neighbors;
+   pick the one closest to the current heading. Holding the heading (`yaw_gain` 0) is the
+   fallback. The 2026-12-04 three-camera result (below) was for ±30° views and 30–60° blind
+   spots; its clamp idea carries over, its numbers do not.
+   - Aligning heading with the command velocity alone failed in a 2D sim (2026-12-04): the
+     wingman turned while the leader was still about 2.5 s ahead on the path, and the leader
+     swung 50–65° to the outside of the turn into a blind spot.
+4. **Detection range with the 80° lenses.** Separation fades out at `sep_dist` 2.4 m and one
+   neighbor settles at about 2.0 m. If the range falls much below 3 m, neighbors at that spacing
+   flicker in and out. Measure it on the ground before flying; it may force `sep_dist` down.
+5. **Separation between wingmen.** Separation is horizontal and summed over neighbors, so the
+   spacing shrinks or grows with the number of neighbors, and a drone more than 25° above or
+   below is unseen (it gets no separation and no height matching). Check spacing and stacking in
+   the N-drone sim. Misreads can now hit another drone's real id and pull its track toward the
+   wrong drone for one update; quantify that in the sim before deciding anything (see Setup).
+6. **Short gaps.** A neighbor 2 m away crossing a 10° wedge at 0.5 m/s is unseen for about
+   0.7 s, longer than `track_timeout` 0.3 s, so its track restarts without a velocity estimate.
+   Coast tracks on the filter's prediction for about 1–2 s (also instead of stopping at
+   `timeout` when every neighbor is briefly lost).
+7. **Two markers of one drone in one message.** With four markers per drone, two in one view
+   (e.g. tail and side, about 0.12 m apart) will be more common than the 13% of 12-04. The node
+   uses the first, so the measured position jumps between them. Averaging same-id markers in a
+   message is the simple fix; check the effect on the velocity estimate in replay first.
+8. **`PSC_JERK_NE` is 5 in the 12-04 log** (10 on 11-25). The x response slowed to 0.68 s, and
    the wingman braked about 1.3 s behind its command when the leader stopped, which gave the 1.41 m closest approach.
    Phase margins are still above 35° (x 37°, y 42°, z 54° at damping gain 1.5).
-2. **Leader marker visibility:** the side markers work. Only one side has been seen side-on in
-   flight, and the leader's front still has no marker.
-3. **Coast through short gaps** (about 1.5–2 s) on the filter's prediction instead of stopping at
-   `timeout`. Stopping while the leader moves away turns short dropouts into long losses.
-4. **`max_speed` 1.0 is below the leader's p90 of 1.1 m/s** (11-25; 0.72 on 12-04, max 1.95).
+9. **`max_speed` 1.0 is below the leader's p90 of 1.1 m/s** (11-25; 0.72 on 12-04, max 1.95).
    Try about 1.5 in the sim first.
-5. **Pitch-induced vertical exits** (every one up to 11-25 had pitch > 6°; none on 12-04, where
-   pitch stayed within ±4°): tilt the camera, add a gimbal, or compensate for pitch.
-6. **Yaw with three cameras and N drones:** turning toward the centroid only fits one leader ahead.
-   - Aligning heading with the command velocity alone fails. In a 2D sim (2026-12-04) the wingman
-     turned at the same moment as the leader, while the leader was still about 2.5 s ahead on the
-     path. The leader swung 50–65° to
-     the outside of the turn, out of the forward view and into the 30–60° blind spot, and was
-     lost in every 90° turn.
-   - What worked in that sim: velocity alignment as the preference (speed-gated 0.3–0.7 m/s,
-     angle gate ±135°), clamped so that every tracked neighbor stays within ±15° of its camera's
-     axis (0°, ±90°). No losses with one camera or three. The cost: the leader sits up to 15–20°
-     off-centre instead of within 7°.
-   - Still needed: an N-drone sim with neighbors in different cameras, including the case where
-     no heading keeps all of them near an axis.
-7. **Bridge:** add `armed && !landed` to `fc_rdy` (left out on purpose for handheld tests), and fix
-   the shared `buf` that is reused for sends inside parsing.
+10. **Pitch-induced vertical exits** (every one up to 11-25 had pitch > 6°; none on 12-04, where
+    pitch stayed within ±4°). The ±25° vertical view leaves more room than ±20° did.
+11. **Bridge:** add `armed && !landed` to `fc_rdy` (left out on purpose for handheld tests), and fix
+    the shared `buf` that is reused for sends inside parsing.
 
 ## Working agreements
 
