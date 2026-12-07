@@ -3,7 +3,8 @@
 A minimal Reynolds boids controller for a single drone. It runs as a ROS 2 (Jazzy) Python node
 on the wingman's companion computer. It tracks the neighbors that its cameras report and, at a
 fixed rate, computes cohesion, separation, alignment and height matching. It turns those into a
-body-frame velocity command and holds its heading.
+body-frame velocity command, and turns so that the closest neighbor stays in the middle of the
+camera that sees it.
 
 Everything is in the drone's own body frame, FLU (x forward, y left, z up), with the drone at
 the origin.
@@ -15,7 +16,7 @@ the origin.
 | Sub | `markers` | `visualization_msgs/MarkerArray` | One marker per detected neighbor. Only `id`, `action` and `pose.position` are used. Position is in the body frame. Markers with id 0 are ignored. |
 | Sub | `fc_vel` | `geometry_msgs/TwistStamped` | Our velocity (`linear`, m/s) and body rate (`angular`, rad/s), FLU. Optional, but needed for good damping and rotation compensation. |
 | Sub | `fc_rdy` | `std_msgs/Bool` | True while the flight controller follows commands (Guided). |
-| Pub | `~/cmd_vel` → `/boids/cmd_vel` | `geometry_msgs/TwistStamped` | `linear`: velocity command, FLU. `angular.z`: always 0, a relative heading change of 0 rad (hold heading). It is **not a rate**. |
+| Pub | `~/cmd_vel` → `/boids/cmd_vel` | `geometry_msgs/TwistStamped` | `linear`: velocity command, FLU. `angular.z`: a relative heading change in rad (positive = turn left), re-sent with every message; 0 holds the heading. It is **not a rate**. |
 
 The bridge (`mav_ros2/`) forwards `cmd_vel` to ArduPilot as `SET_POSITION_TARGET_LOCAL_NED` in
 `MAV_FRAME_BODY_FRD`, using relative yaw. **ArduPilot must be patched to treat yaw in BODY_FRD as
@@ -53,8 +54,11 @@ tracks:
    ```
 3. **Velocity command.** `cmd += clamp(acc, max_accel)·dt`, then clamp to `max_speed`. The stored
    command is rotated if the body turns, so it stays fixed in the world.
-4. **Heading.** Held: `angular.z` is always 0 (no yaw tracking since 2026-12-07; the drone has
-   cameras all around).
+4. **Heading.** The closest neighbor (horizontal distance) is turned toward the middle of the
+   camera that sees it, as far as possible from the blind wedges between cameras: `angular.z =
+   clip(yaw_gain·e, ±max_yaw_rate)·dt`, where `e` is its bearing off the nearest camera axis
+   (never more than ±45°). The target changes only when another neighbor is `yaw_switch_margin`
+   closer. Other neighbors are not considered.
 
 ## Parameters
 
@@ -94,6 +98,15 @@ the drone's response delay. With the ~0.3 s delay measured on 2026-11-25:
 
 Keep the product at about 1.5 or less unless the drone's response gets faster.
 
+### Heading
+
+| Parameter | Default | Unit | What it does |
+|---|---|---|---|
+| `yaw_gain` | 1.5 | 1/s | Turn rate per radian of bearing error. 0 holds the heading. |
+| `max_yaw_rate` | 0.5 | rad/s | Turn rate limit; keep it below `ATC_RATE_WPY_MAX` (30°/s). |
+| `camera_spacing` | 90 | deg | Angle between camera axes; the first camera looks forward. |
+| `yaw_switch_margin` | 0.3 | m | Keep centering the same neighbor until another one is this much closer. |
+
 ### Speed limits
 
 | Parameter | Default | Unit | What it does |
@@ -123,8 +136,8 @@ filtering.
 ## Known limitations
 
 - **Blind wedges.** The four cameras (front, left, back, right, ±40° each) leave about 10° unseen
-  at ±45° and ±135°, and the heading is held, so a neighbor in a wedge stays unseen until it
-  moves out. A neighbor not detected for `track_timeout` is dropped; with nothing detected for
+  at ±45° and ±135°. The heading keeps the closest neighbor out of them, but not the others: a
+  neighbor in a wedge stays unseen until it or we move. A neighbor not detected for `track_timeout` is dropped; with nothing detected for
   `timeout`, we stop and wait.
 - **Pitch moves the neighbor in the image.** Nose-down pitch moves it up in the image, and strong
   pitch (> 6°) can push it out of the vertical view.
@@ -135,6 +148,7 @@ filtering.
 - a one-command flight report: `analyze_flight.py`;
 - a replay of recorded inputs through any node version: `replay.py`;
 - a closed-loop sim with the measured drone response and gusts: `sim_closed_loop.py`, for trying
-  parameter changes before flying.
+  parameter changes before flying;
+- a 2D flock sim (leader + several wingmen, four cameras, heading): `sim_flock.py`.
 
 Usage is in [CLAUDE.md](CLAUDE.md).

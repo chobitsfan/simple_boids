@@ -18,6 +18,13 @@ Sub:  fc_rdy (std_msgs/Bool); true while the flight controller follows velocity
 Pub:  ~/cmd_vel (geometry_msgs/TwistStamped), linear velocity in the drone's local frame,
       at control_rate while a neighbor has been detected within `timeout` (one zero
       command when that lapses, then silence until the next detection).
+      twist.angular.z is NOT a rate: it is a relative heading change [rad] (FLU, positive
+      = turn left), re-sent with every message; 0 = hold the current heading target.
+      The bridge sends it as relative yaw (BODY_FRD, -z).
+
+Heading: turn so that the closest neighbor sits in the middle of the camera that sees
+it (camera axes every camera_spacing, the first at 0), i.e. as far as possible from the blind
+wedges between cameras. Never more than cam_spacing/2 away. yaw_gain 0 holds the heading.
 
 Rules (all computed in the local frame, so the drone itself sits at 0,0,0):
   cohesion   -> steer toward the neighbors' centroid:        mean(p_i)
@@ -77,6 +84,15 @@ class BoidsNode(Node):
         # the command is computed on a timer from all live tracks, so the output
         # rate does not depend on how many cameras publish markers
         self.rate = p('control_rate', 30.0).value           # [Hz]
+        # heading: center the closest neighbor in its camera. The FC adds each relative
+        # heading change onto its own heading target, so yaw_gain * error * dt makes
+        # yaw_gain a rate gain [1/s] independent of control_rate (0 = hold heading)
+        self.yaw_gain = p('yaw_gain', 1.5).value
+        self.max_yaw_rate = p('max_yaw_rate', 0.5).value    # [rad/s], below ATC_RATE_WPY_MAX
+        self.cam_spacing = np.radians(p('camera_spacing', 90.0).value)  # [deg] between camera axes
+        # keep the current yaw target until another neighbor is this much closer, so two
+        # neighbors at about the same distance don't make the heading dither between them
+        self.yaw_switch = p('yaw_switch_margin', 0.3).value  # [m]
         # alpha-beta filter gains (0..1]: lower = smoother but laggier; 1.0/1.0 = no filtering
         # tuned per update on ~21 Hz WhyCon data (about 1 cm depth noise)
         self.alpha = p('filter_alpha', 0.6).value           # position correction gain
@@ -93,6 +109,7 @@ class BoidsNode(Node):
         self.fc_t = None           # time of last fc_vel
         self.rdy = False           # latest fc_rdy
         self.following = False
+        self.yaw_id = None         # neighbor the heading is centered on
 
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.pub = self.create_publisher(TwistStamped, '~/cmd_vel', qos)
@@ -157,7 +174,7 @@ class BoidsNode(Node):
     def step(self):
         """control update from all live tracks (timer, control_rate)"""
         now = self.get_clock().now().nanoseconds * 1e-9
-        # cap dt: after a stall one late step would bypass max_accel
+        # cap dt: after a stall one late step would bypass max_accel / max_yaw_rate
         dt = 0.0 if self.last_t is None else min(now - self.last_t, 0.1)
         self.last_t = now
         if self.t_det is None:
@@ -167,21 +184,24 @@ class BoidsNode(Node):
             self.vel = np.zeros(3)
             self.tracks.clear()
             self.t_det = None
+            self.yaw_id = None
             self.publish(self.vel)
             return
         w, va, fc_ok = self.own_motion(now)
 
         self.tracks = {i: tr for i, tr in self.tracks.items()
                        if now - tr.t_meas < self.track_timeout}
-        pos, nb_vel = [], []
-        for tr in self.tracks.values():
+        pos, nb_vel, near = [], [], {}
+        for i, tr in self.tracks.items():
             self.predict(tr, now, w, va)
             if np.linalg.norm(tr.q) > self.radius:
                 continue
             pos.append(tr.q)
+            near[i] = np.hypot(tr.q[0], tr.q[1])
             if tr.has_v:
                 nb_vel.append(tr.u)
 
+        yaw = self.heading_step(near, dt)
         acc = np.zeros(3)
         if pos:
             P = np.array(pos)
@@ -208,22 +228,39 @@ class BoidsNode(Node):
         if not ready:
             # FC is not following (not in Guided): don't let the command wind up
             self.vel = np.zeros(3)
+            yaw = 0.0
         else:
             if not self.following:
                 # (re)entering Guided: continue from what we are actually doing
                 self.vel = clamp(self.v_meas.copy(), self.max_speed) if fc_ok else np.zeros(3)
-            # keep the previous command fixed in the world if the body rotates
-            # (heading is held, but disturbances still turn it a little)
+            # keep the previous command fixed in the world while the body rotates
             self.vel = self.vel - np.cross(w, self.vel) * dt
             self.vel = clamp(self.vel + clamp(acc, self.max_acc) * dt, self.max_speed)
         self.following = ready
-        self.publish(self.vel)
+        self.publish(self.vel, yaw)
 
-    def publish(self, v):
+    def heading_step(self, near, dt):
+        """relative heading change [rad] that turns the closest neighbor (horizontal
+        distance; `near`: id -> distance) toward the middle of its camera"""
+        if self.yaw_gain <= 0.0 or not near:
+            self.yaw_id = None
+            return 0.0
+        best = min(near, key=near.get)
+        if self.yaw_id not in near or near[best] < near[self.yaw_id] - self.yaw_switch:
+            self.yaw_id = best
+        q = self.tracks[self.yaw_id].q
+        b = np.arctan2(q[1], q[0])
+        # bearing off the nearest camera axis, in [-spacing/2, spacing/2)
+        e = (b + 0.5 * self.cam_spacing) % self.cam_spacing - 0.5 * self.cam_spacing
+        rate = np.clip(self.yaw_gain * e, -self.max_yaw_rate, self.max_yaw_rate)
+        return float(rate * dt)
+
+    def publish(self, v, yaw=0.0):
         t = TwistStamped()
         t.header.frame_id = "body"
         t.header.stamp = self.get_clock().now().to_msg()
         t.twist.linear.x, t.twist.linear.y, t.twist.linear.z = map(float, v)
+        t.twist.angular.z = float(yaw)
         self.pub.publish(t)
 
 

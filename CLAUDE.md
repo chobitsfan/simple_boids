@@ -3,7 +3,8 @@
 `boids_node.py` is a single-file ROS 2 (Jazzy, Python) Reynolds boids controller. It runs on
 every **wingman**. The flock is one **leader**, which a human flies manually and which runs no
 node, and several wingmen. There is no formation: each wingman flocks with every drone it sees
-(leader and other wingmen alike) and commands its own body-frame velocity and heading.
+(leader and other wingmen alike) and commands its own body-frame velocity and heading
+(it turns to keep its closest neighbor in the middle of a camera).
 The work is iterative: the user flies, sends the logs, we analyze, fix, simulate, commit,
 and the user flies again.
 
@@ -91,16 +92,20 @@ and the user flies again.
   - Our command→velocity response is about 0.3 s, so damping only the measured velocity at
     gain 3 left 4–14° of phase margin and oscillated at 0.4 Hz.
   - Damping only the command lets gusts push the wingman to about 0.7 m from the leader in the sim.
-- **Yaw: none since 2026-12-07** (user's decision: the first three-drone flights hold a fixed
-  heading). `angular.z` is always 0. The yaw tracking before it (`c7e57af` and earlier) worked like
-  this, which matters if yaw comes back:
-  - The step was `clip(yaw_gain·bearing, ±max_yaw_rate) · min(dt, 0.1)`, with `yaw_gain` 1.5 and
-    `max_yaw_rate` 0.5.
-  - Scaling by dt made `yaw_gain` a rate gain in 1/s. A fixed step per message turns at about
-    21·k per second and oscillated in the sim.
-  - The dt cap stopped a single late step after a gap from bypassing `max_yaw_rate`.
-  - A relative step was chosen over a yaw-rate command because if the link dies, the wingman stops turning
-    instead of spinning until `GUID_TIMEOUT`.
+- **Yaw: center the closest neighbor in its camera** (user's idea, 2026-12-07; it replaced a
+  short-lived fixed heading, `a0bd72e`, and the older "turn toward the neighbors ahead", `c7e57af`).
+  - Error `e` = the closest neighbor's horizontal bearing off the nearest camera axis
+    (`camera_spacing` 90°), so |e| ≤ 45° and no turn is ever larger. Centered, it is 40° from a wedge.
+  - The step is `clip(yaw_gain·e, ±max_yaw_rate) · min(dt, 0.1)`, `yaw_gain` 1.5, `max_yaw_rate` 0.5.
+    Scaling by dt makes `yaw_gain` a rate gain in 1/s (a fixed step per message oscillated in the
+    sim); the dt cap stops one late step after a gap from bypassing `max_yaw_rate`.
+  - The target changes only when another neighbor is `yaw_switch_margin` (0.3 m) closer: three
+    drones about 2 m apart are nearly equidistant, and each switch is a 20–30° turn.
+  - Each wingman's yaw loop is independent: bearings in the world don't depend on headings, and
+    two wingmen centering each other want the same heading mod 90°, so they don't fight.
+  - A relative step was chosen over a yaw-rate command because if the link dies, the wingman stops
+    turning instead of spinning until `GUID_TIMEOUT`.
+  - With one forward camera it reduces to the old law: identical results in `sim_yaw.py`.
 - **Anti-windup:** while `fc_rdy` is false, the command is zero. On entering Guided, it restarts
   from the measured velocity (`require_fc_ready`).
 - **Tracks and timing:** a `markers` message updates only the tracks it contains; a track is
@@ -119,6 +124,9 @@ and the user flies again.
 - A fixed yaw step per message.
 - Lowering `w_ali` alone: it only halves the oscillation and weakens braking.
 - Damping only the commanded velocity: gusts push the wingman too close.
+- Heading from a 1/d²-weighted average over all neighbors of their offset from camera center
+  (circular mean of 4·bearing): worse than the closest neighbor alone in `sim_flock.py`
+  (closest approach 0.86 vs 1.21 m with three wingmen, 0.59 vs 1.08 m at 2.3 m range).
 
 ## Measured wingman response (refit every flight; it changes)
 
@@ -176,13 +184,18 @@ python3 $A/sim_closed_loop.py --tau 0.68,0.46,0.20 --delay 0.16,0.18,0.18 damp_m
 (`--cams 3 [--empty]` models three cameras publishing in turn). Without gusts,
 a marginal loop looks stable. Use `--node old.py` to compare against another version
 (`git show <rev>:boids_node.py > old.py`). `replay.py` replays a flight's inputs through any node
-version. `sim_yaw.py` simulates the 2D heading loop of an older node with yaw
-(`python3 $A/sim_yaw.py old.py`).
+version. `sim_yaw.py` simulates the 2D heading loop with one forward camera.
+`sim_flock.py` is a 2D flock: a scripted leader and `--wingmen N` wingmen, each running the
+real node with the 12-04 response (x 0.68, y 0.46 s, 0.17 s delay), four ±40° cameras with
+wedges, `--range`, gusts and the yaw chain. It prints the closest approach between any two
+drones, the time a wingman sees no one, the time neighbors spend unseen and in wedges, and
+watchdog stops (`python3 $A/sim_flock.py yaw_gain=0` compares with a fixed heading). It has no
+height, no misreads, and the leader never yaws.
 
 ## Open items (most useful first)
 
 Items 1–6 and 10 come from the 2026-12-07 setup (several wingmen, four 80° cameras, four markers); none
-of it has been flown or simulated yet.
+of it has been flown. `sim_flock.py` covers part of item 2.
 
 1. **ROS isolation between wingmen.** Every wingman uses the same topic names (`markers`,
    `fc_vel`, `fc_rdy`, `/boids/cmd_vel`). If the companions share a network and `ROS_DOMAIN_ID`,
@@ -190,10 +203,8 @@ of it has been flown or simulated yet.
    nodes' commands. Give each drone its own domain id, or set
    `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, and check with `ros2 topic info -v` before the
    first flight with two wingmen.
-2. **An N-drone sim.** `sim_closed_loop.py` and `sim_yaw.py` model one wingman, one leader and
-   the old ±30° × ±20° cameras. Needed: one scripted leader and several wingmen, each running the
-   node with its own fitted response, four ±40° × ±25° cameras with the 10° wedges, a fixed
-   heading, gusts, and misreads. First case: the leader and two wingmen. Report the closest approach between any two drones, not only to the leader.
+2. **An N-drone sim.** `sim_flock.py` (2D) exists. Still missing: height and the ±25° vertical
+   view, misreads, per-wingman responses, and a leader that yaws.
 3. **Detection range with the 80° lenses.** Separation fades out at `sep_dist` 2.4 m and one
    neighbor settles at about 2.0 m. If the range falls much below 3 m, neighbors at that spacing
    flicker in and out. Measure it on the ground before flying; it may force `sep_dist` down.
@@ -204,8 +215,9 @@ of it has been flown or simulated yet.
    wrong drone for one update; quantify that in the sim before deciding anything (see Setup).
 5. **Short gaps.** A neighbor 2 m away crossing a 10° wedge at 0.5 m/s is unseen for about
    0.7 s, longer than `track_timeout` 0.3 s, so its track restarts without a velocity estimate.
-   With the heading held, a neighbor can also settle inside a wedge (the four wedges are 11% of
-   all bearings) and stay unseen until the flock moves; the N-drone sim should show how often.
+   The heading keeps only the closest neighbor out of the wedges; others still sit in one 4–9%
+   of the time in `sim_flock.py`. In one tour run the leader, beyond the 3 m range for 8 s,
+   came back through a wedge and was first seen at 1.3 m (closest 1.15 m).
    Coast tracks on the filter's prediction for about 1–2 s (also instead of stopping at
    `timeout` when every neighbor is briefly lost).
 6. **Two markers of one drone in one message.** With four markers per drone, two in one view
@@ -219,14 +231,15 @@ of it has been flown or simulated yet.
    Try about 1.5 in the sim first.
 9. **Pitch-induced vertical exits** (every one up to 11-25 had pitch > 6°; none on 12-04, where
     pitch stayed within ±4°). The ±25° vertical view leaves more room than ±20° did.
-10. **Yaw (deferred: fixed heading for the first three-drone flights).** If it comes back, its
-   only job with four cameras is to keep every neighbor out of the wedges at ±45° and ±135°. The
-   wedges repeat every 90°, so no turn larger than 45° is ever needed. Each neighbor rules out a
-   window of about 10° + 2 × margin per 90°, so with a 5° margin a heading that clears all of
-   them exists for up to about four neighbors; pick the one closest to the current heading. The
-   old law (turn toward the centroid of the neighbors ahead) only fits one leader in front of
-   one camera. Aligning heading with the command velocity alone failed in a 2D sim
-   (2026-12-04): the leader swung 50–65° to the outside of a turn into a blind spot.
+10. **Yaw: closest neighbor centered (2026-12-07, not flown).** `sim_flock.py`, 4 seeds × 3
+   scenarios × (2 wingmen, 3 wingmen, 2 wingmen at 2.3 m range), against a fixed heading: time
+   a wingman sees no neighbor 0–4% vs 0–14%, watchdog stops 2 vs 54, closest approach better in
+   7 of 9 cases (e.g. 1.30 vs 0.55 m, 1.58 vs 0.81 m) but worse with two wingmen on the tour
+   (1.15 vs 1.43 m, the wedge case in item 5) and the dash (1.44 vs 1.55 m). Each wingman
+   turns about 200–280° per 50 s, mostly small corrections from gusts. Untried: a heading that
+   clears every neighbor's wedge with a margin, closest to the current heading. Aligning heading
+   with the command velocity failed in a 2D sim (2026-12-04): the leader swung 50–65° to the
+   outside of a turn into a blind spot.
 11. **Bridge:** add `armed && !landed` to `fc_rdy` (left out on purpose for handheld tests), and fix
     the shared `buf` that is reused for sends inside parsing.
 
