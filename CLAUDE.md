@@ -54,7 +54,7 @@ and the user flies again.
   - `GUID_OPTIONS` 4 and `GUID_TIMEOUT` 3.
   - `WP_YAW_BEHAVIOR` 0 (hold yaw).
   - `ATC_RATE_WPY_MAX` 30 in the 11-25 and 12-04 logs, which caps Guided yaw at 30°/s, just
-    above `max_yaw_rate` 0.5 rad/s (28.6°/s); `ATC_ACC_Y_MAX` 306; `PILOT_Y_RATE_TC` 0.
+    above the old `max_yaw_rate` 0.5 rad/s (28.6°/s); `ATC_ACC_Y_MAX` 306; `PILOT_Y_RATE_TC` 0.
   - `WP_ACC` 2.5.
 - **The companion clock is wrong.** Bag folder names don't match the flight date. Align the bag
   to the FC log by cross-correlating |cmd_vel| with GUIP (`analysis/flight.py` does this). The
@@ -91,10 +91,14 @@ and the user flies again.
   - Our command→velocity response is about 0.3 s, so damping only the measured velocity at
     gain 3 left 4–14° of phase margin and oscillated at 0.4 Hz.
   - Damping only the command lets gusts push the wingman to about 0.7 m from the leader in the sim.
-- **Yaw:** the step is `clip(yaw_gain·bearing, ±max_yaw_rate) · min(dt, 0.1)`.
-  - Scaling by dt makes `yaw_gain` a rate gain in 1/s. A fixed step per message turns at about
+- **Yaw: none since 2026-12-07** (user's decision: the first three-drone flights hold a fixed
+  heading). `angular.z` is always 0. The yaw tracking before it (`c7e57af` and earlier) worked like
+  this, which matters if yaw comes back:
+  - The step was `clip(yaw_gain·bearing, ±max_yaw_rate) · min(dt, 0.1)`, with `yaw_gain` 1.5 and
+    `max_yaw_rate` 0.5.
+  - Scaling by dt made `yaw_gain` a rate gain in 1/s. A fixed step per message turns at about
     21·k per second and oscillated in the sim.
-  - The dt cap stops a single late step after a gap from bypassing `max_yaw_rate`.
+  - The dt cap stopped a single late step after a gap from bypassing `max_yaw_rate`.
   - A relative step was chosen over a yaw-rate command because if the link dies, the wingman stops turning
     instead of spinning until `GUID_TIMEOUT`.
 - **Anti-windup:** while `fc_rdy` is false, the command is zero. On entering Guided, it restarts
@@ -172,11 +176,12 @@ python3 $A/sim_closed_loop.py --tau 0.68,0.46,0.20 --delay 0.16,0.18,0.18 damp_m
 (`--cams 3 [--empty]` models three cameras publishing in turn). Without gusts,
 a marginal loop looks stable. Use `--node old.py` to compare against another version
 (`git show <rev>:boids_node.py > old.py`). `replay.py` replays a flight's inputs through any node
-version. `sim_yaw.py` simulates the 2D heading loop.
+version. `sim_yaw.py` simulates the 2D heading loop of an older node with yaw
+(`python3 $A/sim_yaw.py old.py`).
 
 ## Open items (most useful first)
 
-Items 1–5 come from the 2026-12-07 setup (several wingmen, four 80° cameras, four markers); none
+Items 1–6 and 10 come from the 2026-12-07 setup (several wingmen, four 80° cameras, four markers); none
 of it has been flown or simulated yet.
 
 1. **ROS isolation between wingmen.** Every wingman uses the same topic names (`markers`,
@@ -187,42 +192,41 @@ of it has been flown or simulated yet.
    first flight with two wingmen.
 2. **An N-drone sim.** `sim_closed_loop.py` and `sim_yaw.py` model one wingman, one leader and
    the old ±30° × ±20° cameras. Needed: one scripted leader and several wingmen, each running the
-   node with its own fitted response, four ±40° × ±25° cameras with the 10° wedges, yaw, gusts,
-   and misreads. Report the closest approach between any two drones, not only to the leader.
-3. **Yaw.** The node turns toward the centroid of the neighbors ahead (`c[0] > 0`), which only
-   fits one leader in front of one camera. With four cameras the only job of yaw is to keep every
-   neighbor out of the wedges at ±45° and ±135°. The wedges repeat every 90°, so no turn larger
-   than 45° is ever needed. Each neighbor rules out a window of about 10° + 2 × margin per 90°,
-   so with a 5° margin a heading that clears all of them exists for up to about four neighbors;
-   pick the one closest to the current heading. Holding the heading (`yaw_gain` 0) is the
-   fallback. The 2026-12-04 three-camera result (below) was for ±30° views and 30–60° blind
-   spots; its clamp idea carries over, its numbers do not.
-   - Aligning heading with the command velocity alone failed in a 2D sim (2026-12-04): the
-     wingman turned while the leader was still about 2.5 s ahead on the path, and the leader
-     swung 50–65° to the outside of the turn into a blind spot.
-4. **Detection range with the 80° lenses.** Separation fades out at `sep_dist` 2.4 m and one
+   node with its own fitted response, four ±40° × ±25° cameras with the 10° wedges, a fixed
+   heading, gusts, and misreads. First case: the leader and two wingmen. Report the closest approach between any two drones, not only to the leader.
+3. **Detection range with the 80° lenses.** Separation fades out at `sep_dist` 2.4 m and one
    neighbor settles at about 2.0 m. If the range falls much below 3 m, neighbors at that spacing
    flicker in and out. Measure it on the ground before flying; it may force `sep_dist` down.
-5. **Separation between wingmen.** Separation is horizontal and summed over neighbors, so the
+4. **Separation between wingmen.** Separation is horizontal and summed over neighbors, so the
    spacing shrinks or grows with the number of neighbors, and a drone more than 25° above or
    below is unseen (it gets no separation and no height matching). Check spacing and stacking in
    the N-drone sim. Misreads can now hit another drone's real id and pull its track toward the
    wrong drone for one update; quantify that in the sim before deciding anything (see Setup).
-6. **Short gaps.** A neighbor 2 m away crossing a 10° wedge at 0.5 m/s is unseen for about
+5. **Short gaps.** A neighbor 2 m away crossing a 10° wedge at 0.5 m/s is unseen for about
    0.7 s, longer than `track_timeout` 0.3 s, so its track restarts without a velocity estimate.
+   With the heading held, a neighbor can also settle inside a wedge (the four wedges are 11% of
+   all bearings) and stay unseen until the flock moves; the N-drone sim should show how often.
    Coast tracks on the filter's prediction for about 1–2 s (also instead of stopping at
    `timeout` when every neighbor is briefly lost).
-7. **Two markers of one drone in one message.** With four markers per drone, two in one view
+6. **Two markers of one drone in one message.** With four markers per drone, two in one view
    (e.g. tail and side, about 0.12 m apart) will be more common than the 13% of 12-04. The node
    uses the first, so the measured position jumps between them. Averaging same-id markers in a
    message is the simple fix; check the effect on the velocity estimate in replay first.
-8. **`PSC_JERK_NE` is 5 in the 12-04 log** (10 on 11-25). The x response slowed to 0.68 s, and
+7. **`PSC_JERK_NE` is 5 in the 12-04 log** (10 on 11-25). The x response slowed to 0.68 s, and
    the wingman braked about 1.3 s behind its command when the leader stopped, which gave the 1.41 m closest approach.
    Phase margins are still above 35° (x 37°, y 42°, z 54° at damping gain 1.5).
-9. **`max_speed` 1.0 is below the leader's p90 of 1.1 m/s** (11-25; 0.72 on 12-04, max 1.95).
+8. **`max_speed` 1.0 is below the leader's p90 of 1.1 m/s** (11-25; 0.72 on 12-04, max 1.95).
    Try about 1.5 in the sim first.
-10. **Pitch-induced vertical exits** (every one up to 11-25 had pitch > 6°; none on 12-04, where
+9. **Pitch-induced vertical exits** (every one up to 11-25 had pitch > 6°; none on 12-04, where
     pitch stayed within ±4°). The ±25° vertical view leaves more room than ±20° did.
+10. **Yaw (deferred: fixed heading for the first three-drone flights).** If it comes back, its
+   only job with four cameras is to keep every neighbor out of the wedges at ±45° and ±135°. The
+   wedges repeat every 90°, so no turn larger than 45° is ever needed. Each neighbor rules out a
+   window of about 10° + 2 × margin per 90°, so with a 5° margin a heading that clears all of
+   them exists for up to about four neighbors; pick the one closest to the current heading. The
+   old law (turn toward the centroid of the neighbors ahead) only fits one leader in front of
+   one camera. Aligning heading with the command velocity alone failed in a 2D sim
+   (2026-12-04): the leader swung 50–65° to the outside of a turn into a blind spot.
 11. **Bridge:** add `armed && !landed` to `fc_rdy` (left out on purpose for handheld tests), and fix
     the shared `buf` that is reused for sends inside parsing.
 

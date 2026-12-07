@@ -3,8 +3,7 @@
 A minimal Reynolds boids controller for a single drone. It runs as a ROS 2 (Jazzy) Python node
 on the wingman's companion computer. It tracks the neighbors that its cameras report and, at a
 fixed rate, computes cohesion, separation, alignment and height matching. It turns those into a
-body-frame velocity command, plus a heading change that keeps the neighbors centred in the
-camera view.
+body-frame velocity command and holds its heading.
 
 Everything is in the drone's own body frame, FLU (x forward, y left, z up), with the drone at
 the origin.
@@ -16,7 +15,7 @@ the origin.
 | Sub | `markers` | `visualization_msgs/MarkerArray` | One marker per detected neighbor. Only `id`, `action` and `pose.position` are used. Position is in the body frame. Markers with id 0 are ignored. |
 | Sub | `fc_vel` | `geometry_msgs/TwistStamped` | Our velocity (`linear`, m/s) and body rate (`angular`, rad/s), FLU. Optional, but needed for good damping and rotation compensation. |
 | Sub | `fc_rdy` | `std_msgs/Bool` | True while the flight controller follows commands (Guided). |
-| Pub | `~/cmd_vel` → `/boids/cmd_vel` | `geometry_msgs/TwistStamped` | `linear`: velocity command, FLU. `angular.z`: **relative heading change in radians, not a rate** (positive = turn left; 0 = hold heading). |
+| Pub | `~/cmd_vel` → `/boids/cmd_vel` | `geometry_msgs/TwistStamped` | `linear`: velocity command, FLU. `angular.z`: always 0, a relative heading change of 0 rad (hold heading). It is **not a rate**. |
 
 The bridge (`mav_ros2/`) forwards `cmd_vel` to ArduPilot as `SET_POSITION_TARGET_LOCAL_NED` in
 `MAV_FRAME_BODY_FRD`, using relative yaw. **ArduPilot must be patched to treat yaw in BODY_FRD as
@@ -53,9 +52,9 @@ tracks:
    v_self = damp_measured · fc_vel + (1 − damp_measured) · current command
    ```
 3. **Velocity command.** `cmd += clamp(acc, max_accel)·dt`, then clamp to `max_speed`. The stored
-   command is rotated as we turn, so it stays fixed in the world.
-4. **Heading step.** `clamp(yaw_gain · bearing, ±max_yaw_rate) · min(dt, 0.1)`. The bearing is
-   the neighbors' centroid direction.
+   command is rotated if the body turns, so it stays fixed in the world.
+4. **Heading.** Held: `angular.z` is always 0 (no yaw tracking since 2026-12-07; the drone has
+   cameras all around).
 
 ## Parameters
 
@@ -102,13 +101,6 @@ Keep the product at about 1.5 or less unless the drone's response gets faster.
 | `max_speed` | 1.0 | m/s | Limit on the velocity command. If the leader flies faster than this, we fall behind and lose it at range. |
 | `max_accel` | 2.0 | m/s² | Limit on how fast the command changes. |
 
-### Heading (yaw tracking)
-
-| Parameter | Default | Unit | What it does |
-|---|---|---|---|
-| `yaw_gain` | 1.5 | 1/s | Turn rate per radian of bearing: a neighbor 10° off-centre gives about 15°/s. Lower it (e.g. 1.0) if the heading swings back and forth around the neighbor. 0 disables yaw tracking (it sends 0 = hold). |
-| `max_yaw_rate` | 0.5 | rad/s | Turn-rate cap (29°/s). Keep it below ArduPilot's `ATC_RATE_WPY_MAX` (30°/s in the 2026-11-25 and 12-04 logs). The step per message is also capped at `max_yaw_rate × 0.1 s`. |
-
 ### Filter
 
 | Parameter | Default | Unit | What it does |
@@ -130,10 +122,10 @@ filtering.
 
 ## Known limitations
 
-- **No marker on the leader's front.** With one marker on its back, the leader was detected only
-  when its heading was within about ±60° of the line from us. Since 2026-12-04 it also carries
-  side markers with the same id, and it was detected side-on as well. If we see its front,
-  detection stops, and after `timeout` we stop and wait.
+- **Blind wedges.** The four cameras (front, left, back, right, ±40° each) leave about 10° unseen
+  at ±45° and ±135°, and the heading is held, so a neighbor in a wedge stays unseen until it
+  moves out. A neighbor not detected for `track_timeout` is dropped; with nothing detected for
+  `timeout`, we stop and wait.
 - **Pitch moves the neighbor in the image.** Nose-down pitch moves it up in the image, and strong
   pitch (> 6°) can push it out of the vertical view.
 

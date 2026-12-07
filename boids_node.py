@@ -18,9 +18,6 @@ Sub:  fc_rdy (std_msgs/Bool); true while the flight controller follows velocity
 Pub:  ~/cmd_vel (geometry_msgs/TwistStamped), linear velocity in the drone's local frame,
       at control_rate while a neighbor has been detected within `timeout` (one zero
       command when that lapses, then silence until the next detection).
-      twist.angular.z is NOT a rate: it is a relative heading change [rad] (FLU, positive
-      = turn left) toward the neighbors' bearing, re-sent with every message; 0 = hold
-      the current heading target. The bridge sends it as relative yaw (BODY_FRD, -z).
 
 Rules (all computed in the local frame, so the drone itself sits at 0,0,0):
   cohesion   -> steer toward the neighbors' centroid:        mean(p_i)
@@ -80,12 +77,6 @@ class BoidsNode(Node):
         # the command is computed on a timer from all live tracks, so the output
         # rate does not depend on how many cameras publish markers
         self.rate = p('control_rate', 30.0).value           # [Hz]
-        # yaw tracking: the FC adds each relative heading change onto its own heading
-        # target, so the turn rate is (step / message interval). Sending
-        # yaw_gain * bearing * dt makes the gain a rate gain [1/s], independent of the
-        # marker rate (0 disables)
-        self.yaw_gain = p('yaw_gain', 1.5).value
-        self.max_yaw_rate = p('max_yaw_rate', 0.5).value    # [rad/s], below ATC_RATE_WPY_MAX
         # alpha-beta filter gains (0..1]: lower = smoother but laggier; 1.0/1.0 = no filtering
         # tuned per update on ~21 Hz WhyCon data (about 1 cm depth noise)
         self.alpha = p('filter_alpha', 0.6).value           # position correction gain
@@ -166,7 +157,7 @@ class BoidsNode(Node):
     def step(self):
         """control update from all live tracks (timer, control_rate)"""
         now = self.get_clock().now().nanoseconds * 1e-9
-        # cap dt: after a stall one late step would bypass max_accel / max_yaw_rate
+        # cap dt: after a stall one late step would bypass max_accel
         dt = 0.0 if self.last_t is None else min(now - self.last_t, 0.1)
         self.last_t = now
         if self.t_det is None:
@@ -192,15 +183,9 @@ class BoidsNode(Node):
                 nb_vel.append(tr.u)
 
         acc = np.zeros(3)
-        yaw = 0.0
         if pos:
             P = np.array(pos)
             c = P.mean(axis=0)
-            if c[0] > 0.0:
-                # turn toward the neighbors' horizontal bearing
-                rate = np.clip(self.yaw_gain * np.arctan2(c[1], c[0]),
-                               -self.max_yaw_rate, self.max_yaw_rate)
-                yaw = float(rate * dt)
             acc += self.w_coh * np.array([c[0], c[1], 0.0])     # horizontal cohesion
             acc[2] += self.w_height * c[2]                      # height matching
             d = np.linalg.norm(P, axis=1)
@@ -223,23 +208,22 @@ class BoidsNode(Node):
         if not ready:
             # FC is not following (not in Guided): don't let the command wind up
             self.vel = np.zeros(3)
-            yaw = 0.0
         else:
             if not self.following:
                 # (re)entering Guided: continue from what we are actually doing
                 self.vel = clamp(self.v_meas.copy(), self.max_speed) if fc_ok else np.zeros(3)
-            # keep the previous command fixed in the world while the body rotates
+            # keep the previous command fixed in the world if the body rotates
+            # (heading is held, but disturbances still turn it a little)
             self.vel = self.vel - np.cross(w, self.vel) * dt
             self.vel = clamp(self.vel + clamp(acc, self.max_acc) * dt, self.max_speed)
         self.following = ready
-        self.publish(self.vel, yaw)
+        self.publish(self.vel)
 
-    def publish(self, v, yaw=0.0):
+    def publish(self, v):
         t = TwistStamped()
         t.header.frame_id = "body"
         t.header.stamp = self.get_clock().now().to_msg()
         t.twist.linear.x, t.twist.linear.y, t.twist.linear.z = map(float, v)
-        t.twist.angular.z = float(yaw)
         self.pub.publish(t)
 
 

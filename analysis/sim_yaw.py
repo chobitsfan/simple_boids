@@ -3,10 +3,12 @@ Relative yaw (Guided FIXED): each cmd sets offset; autoyaw target slews at SLEW;
 attitude target follows with sqrt shaper (ACC_Y_MAX, SLEW cap, PILOT_Y_RATE_TC 0);
 actual heading lags attitude target. Linear vel: world first-order lag.
 Markers 21 Hz, image delay LI, cmd latency LC, FOV +-30 deg, range 2.7 m.
-Was used to pick yaw_gain 1.5 /s and max_yaw_rate (2026-11-23)."""
+Was used to pick yaw_gain 1.5 /s and max_yaw_rate (2026-11-23).
+The node has no yaw tracking since 2026-12-07; run this against an older node:
+  git show c7e57af:boids_node.py > old.py; python3 sim_yaw.py old.py"""
 import sys, numpy as np, rclpy
 from replay import node_class, node_timer
-BoidsNode = node_class()
+BoidsNode = node_class(sys.argv[1] if len(sys.argv) > 1 else None)
 from visualization_msgs.msg import Marker, MarkerArray
 
 class Clock:
