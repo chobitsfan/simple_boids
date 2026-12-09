@@ -42,8 +42,11 @@ tracks:
 
 1. **Filter.** Each neighbor's position is tracked with an alpha-beta filter, which also estimates
    that neighbor's own ground velocity `u`. The prediction accounts for our velocity and rotation
-   from `fc_vel`. Each step predicts every track to the current time. A track not detected for
-   `track_timeout` is dropped.
+   from `fc_vel`. Each step predicts every track to the current time. A neighbor that is not
+   detected keeps acting on its predicted position (it *coasts*), so it is carried across a blind
+   wedge between cameras. It is dropped after `track_timeout` if it was seen only once, or after
+   `coast_time` once it has a velocity estimate. When it is seen again after coasting, its
+   position is reset to the measurement.
 2. **Acceleration.** The rules give an acceleration:
    ```
    acc = w_cohesion · centroid_xy                                 (pull toward neighbors)
@@ -128,8 +131,9 @@ filtering.
 
 | Parameter | Default | Unit | What it does |
 |---|---|---|---|
-| `timeout` | 1.0 | s | If no neighbor is detected for this long, one zero command (hover) is sent, the tracks are cleared and the node stays silent until the next detection. Empty `markers` messages don't count as detections. It is also the maximum age of `fc_vel` that is still used. |
-| `track_timeout` | 0.3 | s | A neighbor not detected for this long is dropped. Until then it acts through its filter prediction. |
+| `timeout` | 1.0 | s | If no neighbor is detected for this long and no track is still coasting, one zero command (hover) is sent and the node stays silent until the next detection. Empty `markers` messages don't count as detections. It is also the maximum age of `fc_vel` that is still used. |
+| `track_timeout` | 0.3 | s | A neighbor seen only once (no velocity estimate yet) and not detected again for this long is dropped. Until then it acts through its filter prediction. |
+| `coast_time` | 1.5 | s | A neighbor with a velocity estimate that is not detected for this long is dropped. Until then it coasts on its prediction, which carries it across a blind wedge between cameras. On 2026-12-09 the leader took 1.8 s to cross from the right camera to the front one, and without coasting the watchdog stopped us halfway. Longer coasting also keeps a misread id (seen twice) acting for longer. |
 | `control_rate` | 30.0 | Hz | Rate of the control step and of `cmd_vel`, independent of how many cameras publish. |
 | `require_fc_ready` | true | bool | Hold the command at zero while `fc_rdy` is false. When Guided starts, the command continues from the measured velocity instead of a stale one (anti-windup). Set it to false only for bench tests without the bridge. |
 
@@ -137,8 +141,8 @@ filtering.
 
 - **Blind wedges.** The four cameras (front, left, back, right, ±40° each) leave about 10° unseen
   at ±45° and ±135°. The heading keeps the closest neighbor out of them, but not the others: a
-  neighbor in a wedge stays unseen until it or we move. A neighbor not detected for `track_timeout` is dropped; with nothing detected for
-  `timeout`, we stop and wait.
+  neighbor in a wedge stays unseen until it or we move. A neighbor coasts on its prediction for up to `coast_time`; once nothing is left to
+  coast on, we stop and wait.
 - **Pitch moves the neighbor in the image.** Nose-down pitch moves it up in the image, and strong
   pitch (> 6°) can push it out of the vertical view.
 

@@ -108,15 +108,36 @@ and the user flies again.
   - With one forward camera it reduces to the old law: identical results in `sim_yaw.py`.
 - **Anti-windup:** while `fc_rdy` is false, the command is zero. On entering Guided, it restarts
   from the measured velocity (`require_fc_ready`).
-- **Tracks and timing:** a `markers` message updates only the tracks it contains; a track is
-  dropped after `track_timeout` (0.3 s) without a detection. The command is computed on a
+- **Tracks and timing:** a `markers` message updates only the tracks it contains. An undetected
+  track coasts on its prediction: it is dropped after `track_timeout` (0.3 s) if it has no
+  velocity estimate (seen once), after `coast_time` (1.5 s) if it has one; on re-detection after
+  coasting its position snaps to the measurement. The command is computed on a
   `control_rate` (30 Hz) timer from all live tracks, each predicted to the current time.
   Computing once per message, from that message alone, broke with three cameras: each message
   wiped the other cameras' tracks, so alignment (the damping) never got a velocity estimate,
   and every rule acted at about a third of its weight. In the sim with `--cams 3 --empty`, the
   old node let the leader come within 0.75 m and lost it in the weave.
-- **Watchdog:** after `timeout` (1 s) with no detection (empty messages don't count), one zero
-  command is sent and the tracks are cleared, so the wingman stops and waits.
+- **Watchdog:** once `timeout` (1 s) has passed with no detection (empty messages don't count)
+  *and* no track is left coasting, one zero command is sent, so the wingman stops and waits.
+- **Coasting, and why** (2026-12-09, not yet flown): the yaw holds a neighbor in its current
+  camera, so a handoff happens only when the neighbor outruns the yaw cap, and then it creeps
+  through the wedge. Without coasting the track dropped after 0.3 s and the watchdog stopped
+  the wingman (1.8 s unseen in flight; 6.4 s in the sim when the leader stopped in the wedge).
+  - Handoff sim (front and right cameras at ±30°, leader sweeping right to front around the
+    wingman): at 60°/s, 6.4 s unseen and 5.3 s stopped → 1.2 s unseen, no stop. 30, 45 and
+    90°/s unchanged; at 75°/s 0.6 → 1.0 s unseen and closest 1.06 → 0.83 m.
+  - `sim_closed_loop.py` (12-09 response, one and three cameras): identical to before.
+  - `sim_flock.py`: pair-unseen time 24 → 18% (dash), 8.2 → 7.0% (tour). Closest approach
+    1.44 → 1.11 m in the dash, but only because without coasting both wingmen had lost the
+    leader in that run; with it they followed its hard stop. At every closest approach all
+    tracks were fresh detections, none coasting.
+  - Replay of the 12-09 flights: watchdog silence 7.0 → 3.7 s (11:20) and 1.4 → 0.2 s (11:24)
+    on the leader id alone.
+  - Rejected: fading the coasted velocity (time constant 0.5 or 1.0 s) did not help the dash and
+    broke the 75°/s handoff (5.7 s unseen); coasting 1.0 s instead of 1.5 s was no better.
+  - **Cost:** a misread id seen twice within 0.3 s gets a velocity estimate and coasts too. About
+    a third of the 12-09 misreads came in such pairs; in replay, the time misreads moved the
+    command by more than 0.2 m/s grew from 8.7 to 24.2 s (11:20) and 10.4 to 22.9 s (11:24).
 
 ### Ideas already rejected
 
@@ -140,6 +161,8 @@ separately (by `MAV_SYSID`): frames and tunes differ.
 | 11-25 09:58 | 0.46 + 0.08 s | 0.12 + 0.30 s | 0.30 + 0.28 s |
 | 11-25 14:02 | 0.10 + 0.30 s | 0.08 + 0.36 s | 0.28 + 0.30 s |
 | 12-04 15:04 (jerk 5) | 0.68 + 0.16 s | 0.46 + 0.18 s | 0.20 + 0.18 s |
+| 12-09 11:20 (jerk 10, `MAV_SYSID` 5) | 0.34 + 0.12 s | 0.16 + 0.18 s | 0.18 + 0.14 s |
+| 12-09 11:24 (jerk 10, `MAV_SYSID` 5) | 0.48 + 0.12 s | 0.10 + 0.26 s | 0.22 + 0.16 s |
 
 Each cell is a first-order time constant plus a delay. ATT.Yaw tracks ATT.DesYaw within about
 1–1.6° RMS.
@@ -155,7 +178,9 @@ Each cell is a first-order time constant plus a delay. ATT.Yaw tracks ATT.DesYaw
 | 11-23 14:40 | `rosbag2_2026_11_23-14_40_32`, `2026-11-23_15-15-45.bin` | 16% out of view: the leader at 1.1 m/s exceeded `max_speed`, detection dropped out, the watchdog stopped the wingman |
 | 11-25 09:58 | `rosbag2_2026_11_23-15_45_39`, `2026-11-25_09-58-12_{wingman,leader}.bin` | 0.4 Hz oscillation with the leader hovering → filter and smooth separation (`3843777`) |
 | 11-25 14:02 | `rosbag2_2026_11_25-12_50_15`, `2026-11-25_14-02-02_{wingman,leader}.bin` | Horizontal fixed; vertical 0.4 Hz remained; 26.7 s loss from leader yaw → `damp_measured` (`4dae6cf`) |
-| 12-04 15:04 | `rosbag2_2026_12_04-14_41_49`, `2026-12-4-15-04-04_{wingman,leader}.bin` | Flew `5e2d638` with one camera; leader carried three markers. 0% out of view (no gap > 0.1 s in 115 s), azimuth RMS 2.7°. Vertical 0.4 Hz gone: vz 0.25–0.6 Hz share 71% → 16%, pitch RMS 4.8° → 2.4°. The leader was slower than on 11-25 (p90 0.72 vs 1.09 m/s). Closest 1.41 m when the leader braked, with `PSC_JERK_NE` 5. Misread ids kicked the command by up to 0.5 m/s → the node ignores id 0 (**not yet flown**) |
+| 12-04 15:04 | `rosbag2_2026_12_04-14_41_49`, `2026-12-4-15-04-04_{wingman,leader}.bin` | Flew `5e2d638` with one camera; leader carried three markers. 0% out of view (no gap > 0.1 s in 115 s), azimuth RMS 2.7°. Vertical 0.4 Hz gone: vz 0.25–0.6 Hz share 71% → 16%, pitch RMS 4.8° → 2.4°. The leader was slower than on 11-25 (p90 0.72 vs 1.09 m/s). Closest 1.41 m when the leader braked, with `PSC_JERK_NE` 5. Misread ids kicked the command by up to 0.5 m/s → the node ignores id 0 (`c7e57af`) |
+| 12-09 11:20 | `rosbag2_2026_12_09-10_41_55`, `2026-12-9-11-19-12_leader.bin`, `2026-12-9-11-20-50_wingman.bin` | Flew `869dc0c`. **Camera-handoff test:** the leader was flown fast from the wingman's right to its front on purpose. Two cameras published, front and right (about 36 Hz in all); each detected the leader only within about ±30° of its axis and ±20° vertically, so the wedge between them is −30..−60°. 15% out of view, 15 gaps up to 2.9 s. Closest 0.62 m and 18.6 s under 1.5 m: three times the leader flew at the wingman at 1.5–2.2 m/s while the escape command was pinned at `max_speed` 1.0. At about 1 m the bearing then moved faster than `max_yaw_rate` (yaw at 28.6°/s), the leader left the front view at −29° into the wedge, and after `timeout` the watchdog stopped the wingman blind for 2.5 s with the leader 0.9–1.4 m away (69, 133, 153 s). Misreads 1.5% (ids 3, 1, 0). Leader p90 1.63, max 5.3 m/s. |
+| 12-09 11:24 | `rosbag2_2026_12_09-10_47_50`, `2026-12-9-11-24-10_{wingman,leader}.bin` | Flew `869dc0c` (closest neighbor centered). Only one camera published (about 20 Hz, every detection at −90° ± 10°: the leader was held centered in the right view). 14% out of view, 20 gaps of 0.3–1.7 s: 10 vertical exits at body elevation ±20° (the vertical view is about ±20°, not ±25°; wingman roll, RMS 5°, tilts a side camera and added 4–8° in several), 7 range losses at 2.5–3.9 m while the leader flew off (leader p90 1.55, max 3.25 m/s; command at `max_speed` 20% of the time). Closest 0.97 m: the leader flew at the wingman at 1.9 m/s while its escape command was pinned at `max_speed`. Misreads 3% of detections (ids 3, 1, 0; 0.2% on 12-04); in replay they change the command by up to 1.0 m/s, more than 0.2 m/s for 10 s in all. Response faster (`PSC_JERK_NE` 10 again); margins x 45°, y 54°, z 54°. |
 
 ## Analysing a flight
 
@@ -218,8 +243,14 @@ of it has been flown. `sim_flock.py` covers part of item 2.
    The heading keeps only the closest neighbor out of the wedges; others still sit in one 4–9%
    of the time in `sim_flock.py`. In one tour run the leader, beyond the 3 m range for 8 s,
    came back through a wedge and was first seen at 1.3 m (closest 1.15 m).
-   Coast tracks on the filter's prediction for about 1–2 s (also instead of stopping at
-   `timeout` when every neighbor is briefly lost).
+   **Coasting (`coast_time` 1.5 s) is implemented, not yet flown;** see Node design.
+   - **Camera handoff (12-09 11:20 test, then a 2D sim with front and right cameras at ±30°):**
+     the yaw holds the leader in its current camera, so a slow sweep (up to 45°/s around the
+     wingman) never changes camera and a fast one (90°/s) crosses the 30° wedge in 0.5 s. At
+     about 60°/s (2.1 m/s at 2 m), close to the yaw cap, the leader drifts slowly through the
+     wedge: the track drops after 0.3 s, the watchdog stops the wingman, and a leader that stops
+     in the wedge is never seen again (6.4 s unseen in the sim; 1.8 s in flight at 100 s).
+     Faster yaw (60°/s) alone did not help; coasting cut it to 1.2 s with no stop.
 6. **Two markers of one drone in one message.** With four markers per drone, two in one view
    (e.g. tail and side, about 0.12 m apart) will be more common than the 13% of 12-04. The node
    uses the first, so the measured position jumps between them. Averaging same-id markers in a

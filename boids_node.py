@@ -5,9 +5,11 @@ Sub:  markers (visualization_msgs/MarkerArray)
       one marker per observed neighbor; only `id` and `pose.position` are used,
       position expressed in the drone's local frame (drone at origin). Several
       cameras may publish here, each with only its own detections: a message
-      updates the neighbors it contains, and a neighbor is dropped after
-      track_timeout without a detection. `id` must be unique per neighbor drone; a drone
-      may carry several markers with its id (only the first per message is used).
+      updates the neighbors it contains. A neighbor not detected acts on its
+      predicted position until it is dropped: after track_timeout if it was seen
+      only once, after coast_time once it has a velocity estimate. `id` must be
+      unique per neighbor drone; a drone may carry several markers with its id (only
+      the first per message is used).
       Markers with id 0 are ignored.
 Sub:  fc_vel (geometry_msgs/TwistStamped), optional; drone's own velocity [m/s] in
       twist.linear and angular rate [rad/s] in twist.angular, same body frame (FLU)
@@ -16,8 +18,9 @@ Sub:  fc_rdy (std_msgs/Bool); true while the flight controller follows velocity
       commands. While it is false (or never received) the command is held at zero
       (anti-windup); when it turns true, the command restarts from fc_vel.
 Pub:  ~/cmd_vel (geometry_msgs/TwistStamped), linear velocity in the drone's local frame,
-      at control_rate while a neighbor has been detected within `timeout` (one zero
-      command when that lapses, then silence until the next detection).
+      at control_rate while a neighbor has been detected within `timeout` or is still
+      coasting (one zero command when both lapse, then silence until the next
+      detection).
       twist.angular.z is NOT a rate: it is a relative heading change [rad] (FLU, positive
       = turn left), re-sent with every message; 0 = hold the current heading target.
       The bridge sends it as relative yaw (BODY_FRD, -z).
@@ -77,10 +80,14 @@ class BoidsNode(Node):
         self.max_speed = p('max_speed', 1.0).value          # [m/s]
         self.max_acc = p('max_accel', 2.0).value            # [m/s^2]
         self.timeout = p('timeout', 1.0).value              # stop if nothing detected [s]
-        # drop a neighbor not detected for this long; until then it acts on its
-        # filter prediction (several cameras publish separately, so one message
-        # holds only some neighbors)
+        # a neighbor not detected acts on its filter prediction until it is dropped
+        # (several cameras publish separately, so one message holds only some
+        # neighbors): after track_timeout without a velocity estimate (one detection),
+        # after coast_time with one. Coasting carries a neighbor across a blind wedge
+        # between cameras: on 2026-12-09 the leader took 1.8 s to cross from the right
+        # camera to the front one, and the watchdog stopped us halfway
         self.track_timeout = p('track_timeout', 0.3).value  # [s]
+        self.coast_time = p('coast_time', 1.5).value        # [s]
         # the command is computed on a timer from all live tracks, so the output
         # rate does not depend on how many cameras publish markers
         self.rate = p('control_rate', 30.0).value           # [Hz]
@@ -158,10 +165,11 @@ class BoidsNode(Node):
             z = np.array([m.pose.position.x, m.pose.position.y, m.pose.position.z])
             tr = self.tracks.get(m.id)
             h = None if tr is None else now - tr.t_meas
-            if h is not None and 0.0 < h < self.track_timeout:
+            if h is not None and 0.0 < h < self.lifetime(tr):
                 self.predict(tr, now, w, va)
                 r = z - tr.q
-                tr.q = tr.q + self.alpha * r
+                # after coasting the prediction may be far off: take the measurement
+                tr.q = z if h > self.track_timeout else tr.q + self.alpha * r
                 # h floor: a detection right after another (e.g. two cameras seeing
                 # the same neighbor) would otherwise turn noise into a velocity jump
                 tr.u = tr.u + (self.beta / max(h, 0.03)) * r
@@ -179,8 +187,11 @@ class BoidsNode(Node):
         self.last_t = now
         if self.t_det is None:
             return                       # nothing seen yet / stopped: stay silent
-        if now - self.t_det > self.timeout:
-            # watchdog: nothing detected for `timeout` -> stop and wait
+        self.tracks = {i: tr for i, tr in self.tracks.items()
+                       if now - tr.t_meas < self.lifetime(tr)}
+        if now - self.t_det > self.timeout and not self.tracks:
+            # watchdog: nothing detected for `timeout` and nothing left to coast on
+            # -> stop and wait
             self.vel = np.zeros(3)
             self.tracks.clear()
             self.t_det = None
@@ -189,8 +200,6 @@ class BoidsNode(Node):
             return
         w, va, fc_ok = self.own_motion(now)
 
-        self.tracks = {i: tr for i, tr in self.tracks.items()
-                       if now - tr.t_meas < self.track_timeout}
         pos, nb_vel, near = [], [], {}
         for i, tr in self.tracks.items():
             self.predict(tr, now, w, va)
@@ -238,6 +247,11 @@ class BoidsNode(Node):
             self.vel = clamp(self.vel + clamp(acc, self.max_acc) * dt, self.max_speed)
         self.following = ready
         self.publish(self.vel, yaw)
+
+    def lifetime(self, tr):
+        """how long a track lives without a detection: it coasts only if it has a
+        velocity estimate to predict with"""
+        return self.coast_time if tr.has_v else self.track_timeout
 
     def heading_step(self, near, dt):
         """relative heading change [rad] that turns the closest neighbor (horizontal
