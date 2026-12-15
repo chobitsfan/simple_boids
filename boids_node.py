@@ -77,7 +77,7 @@ class BoidsNode(Node):
         # (2026-11-25 14:02 log: x 0.10+0.30 s, y 0.08+0.36 s, z 0.28+0.30 s);
         # 1.0 with w_alignment 3 oscillated at 0.4 Hz, 0.5 keeps 40+ deg phase margin
         self.damp_meas = p('damp_measured', 0.5).value
-        self.max_speed = p('max_speed', 1.0).value          # [m/s]
+        self.max_speed = p('max_speed', 1.5).value          # [m/s]
         self.max_acc = p('max_accel', 2.0).value            # [m/s^2]
         self.timeout = p('timeout', 1.0).value              # stop if nothing detected [s]
         # a neighbor not detected acts on its filter prediction until it is dropped

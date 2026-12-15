@@ -27,7 +27,7 @@ See [CLAUDE.md](CLAUDE.md).
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-python3 boids_node.py --ros-args -r markers:=/your/markers -p w_alignment:=3.0 -p max_speed:=1.0
+python3 boids_node.py --ros-args -r markers:=/your/markers -p w_alignment:=3.0 -p max_speed:=1.5
 ```
 
 Parameters are read **once at startup**. Changing them with `ros2 param set` has no effect, so
@@ -114,7 +114,7 @@ Keep the product at about 1.5 or less unless the drone's response gets faster.
 
 | Parameter | Default | Unit | What it does |
 |---|---|---|---|
-| `max_speed` | 1.0 | m/s | Limit on the velocity command. If the leader flies faster than this, we fall behind and lose it at range. |
+| `max_speed` | 1.5 | m/s | Limit on the velocity command. If the leader flies faster than this, we fall behind and lose it at range (1.0 until 2026-12-15, when both wingmen lost the leader this way). |
 | `max_accel` | 2.0 | m/s² | Limit on how fast the command changes. |
 
 ### Filter
