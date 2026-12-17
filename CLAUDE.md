@@ -31,7 +31,8 @@ and the user flies again.
       showing its left side square-on. Wingman 3 saw wingman 1 at the same time. Wingman 1
       detected nothing. Not yet known: whether that camera was installed on 12-15, and whether
       its detections reached the `markers` topic (bags hold only messages with detections, so
-      a silent camera can't be told from an empty view).
+      a silent camera can't be told from an empty view). The user fixed it on 2026-12-16,
+      after that flight. On 12-17 it worked: 318 detections of wingman 3 at −59° to −99°.
     - Test each camera on the ground before every flight: hold a marker in its view and check
       `ros2 topic echo markers`. Ask which cameras are installed on each wingman before every
       flight.
@@ -73,7 +74,7 @@ and the user flies again.
   - Wingman 3: 28 of 4147 (0.7%). 14 were ids 1 and 2 swapped (each read at the other drone's
     position), 11 its own id 3 and 3 id 0.
   - One swap was enough to matter, because the track it hit already had a velocity estimate
-    (see open item 1).
+    (see open item 2).
   Otherwise misreads are not handled in `boids_node.py`: don't add other
   id filtering or track confirmation there.
 - **Range outliers:** single readings, or short runs, 0.4–1.3 m off at the same bearing. On
@@ -84,7 +85,7 @@ and the user flies again.
     one.
   - Wingman 3 had 10 on the leader and 4 on wingman 1. At 156.5–157.8 s it read the leader at
     1.5 m against a true 2.0 m.
-  The 12-15 and 12-04 logs had the same kind (see open item 1).
+  The 12-15 and 12-04 logs had the same kind (see open item 2).
 - **Bridge:** `mav_ros2/my_mav_ros2.cpp`. It runs on each wingman's companion computer, is untracked here,
   and is the user's code. It converts `/boids/cmd_vel` into `SET_POSITION_TARGET_LOCAL_NED` with
   `MAV_FRAME_BODY_FRD` and type_mask `0x9C7` (velocity + yaw, yaw rate ignored), sending
@@ -186,7 +187,7 @@ and the user flies again.
     a third of the 12-09 misreads came in such pairs; in replay, the time misreads moved the
     command by more than 0.2 m/s grew from 8.7 to 24.2 s (11:20) and 10.4 to 22.9 s (11:24).
     On 12-16 a single wrong reading did the same to a track that already had a velocity
-    estimate (open item 1).
+    estimate (open item 2).
 
 ### Ideas already rejected
 
@@ -235,7 +236,8 @@ Each cell is a first-order time constant plus a delay. ATT.Yaw tracks ATT.DesYaw
 | 12-09 11:20 | `rosbag2_2026_12_09-10_41_55`, `2026-12-9-11-19-12_leader.bin`, `2026-12-9-11-20-50_wingman.bin` | Flew `869dc0c`. **Camera-handoff test:** the leader was flown fast from the wingman's right to its front on purpose. Two cameras published, front and right (about 36 Hz in all); each detected the leader only within about ±30° of its axis and ±20° vertically, so the wedge between them is −30..−60°. 15% out of view, 15 gaps up to 2.9 s. Closest 0.62 m and 18.6 s under 1.5 m: three times the leader flew at the wingman at 1.5–2.2 m/s while the escape command was pinned at `max_speed` 1.0. At about 1 m the bearing then moved faster than `max_yaw_rate` (yaw at 28.6°/s), the leader left the front view at −29° into the wedge, and after `timeout` the watchdog stopped the wingman blind for 2.5 s with the leader 0.9–1.4 m away (69, 133, 153 s). Misreads 1.5% (ids 3, 1, 0). Leader p90 1.63, max 5.3 m/s. |
 | 12-09 11:24 | `rosbag2_2026_12_09-10_47_50`, `2026-12-9-11-24-10_{wingman,leader}.bin` | Flew `869dc0c` (closest neighbor centered). Only one camera published (about 20 Hz, every detection at −90° ± 10°: the leader was held centered in the right view). 14% out of view, 20 gaps of 0.3–1.7 s: 10 vertical exits at body elevation ±20° (the vertical view is about ±20°, not ±25°; wingman roll, RMS 5°, tilts a side camera and added 4–8° in several), 7 range losses at 2.5–3.9 m while the leader flew off (leader p90 1.55, max 3.25 m/s; command at `max_speed` 20% of the time). Closest 0.97 m: the leader flew at the wingman at 1.9 m/s while its escape command was pinned at `max_speed`. Misreads 3% of detections (ids 3, 1, 0; 0.2% on 12-04); in replay they change the command by up to 1.0 m/s, more than 0.2 m/s for 10 s in all. Response faster (`PSC_JERK_NE` 10 again); margins x 45°, y 54°, z 54°. |
 | 12-15 12:05 | wingman 1 (id 1): `rosbag2_2026_12_15-11_12_00_w1`, `2026-12-15-12-05-42_w1.bin`; wingman 3 (id 3): `rosbag2_2026_12_15-11_05_23_w3`, `2026-12-15-12-05-46_w3.bin`; leader (id 2): `2026-12-15-12-05-44_leader.bin` | **First flight with two wingmen;** flew `ae3edef` (coasting). Both entered Guided together, 167 s. No ROS cross-talk: each bag held only its own commands (matched its own GUIP, RMS 0.0008), and neither saw the other's markers. Cameras ±30° (see Setup). Wingman 1 followed the leader and never saw wingman 3. Wingman 3 mostly followed wingman 1 at about 2.0 m (leader in 14% of detections). **Both ended blind and hovering:** the leader flew off at 1.0–1.2 m/s, wingman 1's command was pinned at `max_speed`, and it lost the leader at 3.5 m (detection range ~3.5–4 m) at 126 s. The watchdog stopped it for 35 s, while the leader passed 1.1–1.8 m off its right side, outside its front camera, its only working one (GPS bias-corrected against the camera, ±0.15 m). Wingman 3 lost wingman 1 at 1.5 m straight ahead at 121 s, while seeing it 101° off its tail (ahead of its side marker). It coasted 1.5 s, then stopped for the last 44 s (62 s stopped in all). Unseen: wingman 1 31%, wingman 3 41%. Detection falls beyond 90° off the tail (57% at 90–120°; see Setup). Closest: wingman 3–wingman 1 0.80 m (seen by wingman 3 only), wingman 1–leader 0.96 m seen, about 1.1 m unseen during the blind hover. Leader p50 0.70, p90 1.18, max 1.64 m/s. Misreads (see Setup) moved wingman 1's command by more than 0.2 m/s for 12.6 s (max 0.98) and wingman 3's for 2.5 s. Margins at gain 1.5: wingman 1 x 47°, y 52°, z 57°; wingman 3 x 51°, y 50°, z 57°. → `max_speed` 1.5 |
-| 12-16 12:01 | wingman 1 (id 1): `rosbag2_2026_12_16-11_10_48_w1`, `2026-12-16-12-01-54_w1.bin`; wingman 3 (id 3): `rosbag2_2026_12_16-11_05_15_w3`, `2026-12-16-12-01-54_w3.bin`; leader (id 2): `2026-12-16-12-01-54_leader.bin` | Flew `118d83e` (`max_speed` 1.5; replay median 0.001 m/s). Same parameters, ids and markers as 12-15. Cameras: wingman 1 front and right, but the right one never detected (see Setup); wingman 3 front and left. Both wingmen entered Guided together, 167 s, and the three drones landed together. No cross-talk (each bag's commands matched its own GUIP, RMS 0.0004 and 0.0007). **The flock stayed together the whole flight.** Wingman 1 followed the leader and saw it 97% of the time, always within 60° of its tail. It had no watchdog stop. Wingman 3 followed both drones (leader 2408, wingman 1 1725 detections) and saw only the leader after 134 s. It saw no one for 9% of the flight, and had two watchdog stops (3.3 s at 141 s, about 1 s at 161 s), both with the leader side-on in its left camera (see Setup). Commands above 1.0 m/s for 25 s (wingman 1) and 40 s (wingman 3), at the 1.5 cap for 2 and 5 s. Leader p50 0.69, p90 1.06, max 1.41 m/s (GPS), a bit slower than 12-15, so not all of the gain is `max_speed`. Closest, all seen: wingman 3–leader 1.16 m, wingman 1–leader 1.22 m, wingman 3–wingman 1 1.47 m. No 0.4 Hz oscillation. Margins at gain 1.5: wingman 1 x 49°, y 53°, z 54°; wingman 3 x 54°, y 53°, z 58°. **Bad single readings are now the main disturbance** (replay with the GPS-identified bad detections removed): misreads plus range outliers moved wingman 3's command by more than 0.5 m/s for 11 s in all (max 2.2 m/s), and wingman 1's for 1.7 s (max 1.0) (see open item 1). |
+| 12-16 12:01 | wingman 1 (id 1): `rosbag2_2026_12_16-11_10_48_w1`, `2026-12-16-12-01-54_w1.bin`; wingman 3 (id 3): `rosbag2_2026_12_16-11_05_15_w3`, `2026-12-16-12-01-54_w3.bin`; leader (id 2): `2026-12-16-12-01-54_leader.bin` | Flew `118d83e` (`max_speed` 1.5; replay median 0.001 m/s). Same parameters, ids and markers as 12-15. Cameras: wingman 1 front and right, but the right one never detected (see Setup); wingman 3 front and left. Both wingmen entered Guided together, 167 s, and the three drones landed together. No cross-talk (each bag's commands matched its own GUIP, RMS 0.0004 and 0.0007). **The flock stayed together the whole flight.** Wingman 1 followed the leader and saw it 97% of the time, always within 60° of its tail. It had no watchdog stop. Wingman 3 followed both drones (leader 2408, wingman 1 1725 detections) and saw only the leader after 134 s. It saw no one for 9% of the flight, and had two watchdog stops (3.3 s at 141 s, about 1 s at 161 s), both with the leader side-on in its left camera (see Setup). Commands above 1.0 m/s for 25 s (wingman 1) and 40 s (wingman 3), at the 1.5 cap for 2 and 5 s. Leader p50 0.69, p90 1.06, max 1.41 m/s (GPS), a bit slower than 12-15, so not all of the gain is `max_speed`. Closest, all seen: wingman 3–leader 1.16 m, wingman 1–leader 1.22 m, wingman 3–wingman 1 1.47 m. No 0.4 Hz oscillation. Margins at gain 1.5: wingman 1 x 49°, y 53°, z 54°; wingman 3 x 54°, y 53°, z 58°. **Bad single readings are now the main disturbance** (replay with the GPS-identified bad detections removed): misreads plus range outliers moved wingman 3's command by more than 0.5 m/s for 11 s in all (max 2.2 m/s), and wingman 1's for 1.7 s (max 1.0) (see open item 2). |
+| 12-17 09:51 | wingman 1 (id 1): `rosbag2_2026_12_17-09_24_53_w1`, `2026-12-17-09-51-18_w1.bin`; wingman 3 (id 3): `rosbag2_2026_12_17-09_23_43_w3`, `2026-12-17-09-51-08_w3.bin`; leader (id 2): `2026-12-17-09-59-58_leader.bin` (holds several flights; this is the first, the one that ends at the common LAND) | Flew `118d83e`. Cameras as on 12-16, with wingman 1's right camera now working. **Only 22 s in Guided: the user landed all three because the wingmen flew away** (open item 1). Wingman 1 lost the leader at 5.3 s, and wingman 3 at 10.8 s. After that the two saw only each other. They climbed away (+4.2 and +5.0 m, leader within 0.6 m of its start height) and drifted east at 1.0–1.6 m/s. At 17 s they crossed over the leader: wingman 1 0.2–0.3 m from it horizontally but 2.3 m above, wingman 3 about 1 m off and 2.7 m above. The pair stayed 1.7–2.6 m apart. Leader slow (p50 0.35, p90 0.63 m/s). Wingman 3 read wingman 1 as id 2 about six times after 12 s. Too short for a response fit. |
 
 ## Analysing a flight
 
@@ -274,10 +276,26 @@ height, no misreads, and the leader never yaws.
 
 ## Open items (most useful first)
 
-Items 2–7 and 11 come from the 2026-12-07 setup (several wingmen, four 80° cameras, four markers); none
-of it has been flown. `sim_flock.py` covers part of item 3.
+Items 3–8 and 12 come from the 2026-12-07 setup (several wingmen, four 80° cameras, four markers); none
+of it has been flown. `sim_flock.py` covers part of item 4.
 
-1. **Bad single readings, carried by coasting (2026-12-16).** A misread or a range outlier
+1. **Wingmen with no leader in view drift together (2026-12-17).** Cohesion, separation and
+   height matching act only on positions relative to neighbors, and alignment only on velocity
+   relative to them, so a group of wingmen that sees no leader keeps its common velocity, and
+   noise makes it wander. The watchdog doesn't fire, because they still see each other.
+   - On 12-17 wingman 1 lost the leader at 5.3 s (3.6 m range) and wingman 3 at 10.8 s (−28°,
+     off its front camera's right edge, where it has no camera). The pair then climbed at up to
+     0.8 m/s (+4.2 and +5.0 m in all) and moved east at 1.0–1.6 m/s while staying 1.7–2.6 m
+     apart. The user landed all three at 21.9 s.
+   - No camera height bias: the two wingmen's height readings of each other summed to −0.01 m
+     in world axes. In body axes, roll (up to 16°) swung a side camera's reading by ±0.5 m,
+     and that noise drove the vertical wander.
+   - Proposed (not decided): a `leader_id` parameter. If the leader hasn't been seen for about
+     2 s, ramp the command down to hover, keeping separation. That departs from "treat all
+     neighbors alike". Alternatives: drag on the wingman's own velocity (about 0.4 m extra lag
+     at 0.1 drag and 1 m/s, needs a cohesion retune), or vertical drag only (stops the climb,
+     not the horizontal drift).
+2. **Bad single readings, carried by coasting (2026-12-16).** A misread or a range outlier
    on a track that already has a velocity estimate kicks `u` by `beta/h·r`: about 1.6 m/s for
    a 2 m jump after 0.25 s, or 2 m/s for a 0.5 m single frame at 0.05 s. Coasting then flies
    that phantom for up to 1.5 s.
@@ -292,31 +310,31 @@ of it has been flown. `sim_flock.py` covers part of item 3.
    - Candidates: bound the velocity change one reading can make, or gate readings far from the
      prediction. The second is close to the "no misread handling" rule (Setup), so it is the
      user's decision. Measure in replay against 12-15 and 12-16, then `sim_closed_loop.py`.
-2. **ROS isolation between wingmen.** Every wingman uses the same topic names (`markers`,
+3. **ROS isolation between wingmen.** Every wingman uses the same topic names (`markers`,
    `fc_vel`, `fc_rdy`, `/boids/cmd_vel`). If the companions share a network and `ROS_DOMAIN_ID`,
    each node also receives the other wingmen's markers and velocities, and each bridge the other
    nodes' commands. Give each drone its own domain id, or set
    `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, and check with `ros2 topic info -v` before the
    first flight with two wingmen.
    On 12-15 and 12-16 (two wingmen) there was no cross-talk in the bags. Keep checking.
-3. **An N-drone sim.** `sim_flock.py` (2D) exists. Still missing: height and the ±25° vertical
+4. **An N-drone sim.** `sim_flock.py` (2D) exists. Still missing: height and the ±25° vertical
    view, misreads, per-wingman responses, and a leader that yaws.
-4. **Detection range with the 80° lenses.** Separation fades out at `sep_dist` 2.4 m and one
+5. **Detection range with the 80° lenses.** Separation fades out at `sep_dist` 2.4 m and one
    neighbor settles at about 2.0 m. If the range falls much below 3 m, neighbors at that spacing
    flicker in and out. Measure it on the ground before flying; it may force `sep_dist` down.
-5. **Separation between wingmen.** Separation is horizontal and summed over neighbors, so the
+6. **Separation between wingmen.** Separation is horizontal and summed over neighbors, so the
    spacing shrinks or grows with the number of neighbors, and a drone more than 25° above or
    below is unseen (it gets no separation and no height matching). Check spacing and stacking in
    the N-drone sim. Misreads can now hit another drone's real id and pull its track toward the
    wrong drone for one update; quantify that in the sim before deciding anything (see Setup).
-6. **Short gaps.** A neighbor 2 m away crossing a 10° wedge at 0.5 m/s is unseen for about
+7. **Short gaps.** A neighbor 2 m away crossing a 10° wedge at 0.5 m/s is unseen for about
    0.7 s, longer than `track_timeout` 0.3 s, so its track restarts without a velocity estimate.
    The heading keeps only the closest neighbor out of the wedges; others still sit in one 4–9%
    of the time in `sim_flock.py`. In one tour run the leader, beyond the 3 m range for 8 s,
    came back through a wedge and was first seen at 1.3 m (closest 1.15 m).
    **Coasting (`coast_time` 1.5 s) flew on 12-15 and 12-16.** On 12-15, neither long loss
    could be bridged by it: the neighbor was out of range or out of view for 35–44 s. Its cost
-   showed on 12-16: phantoms from bad single readings (item 1).
+   showed on 12-16: phantoms from bad single readings (item 2).
    - **Camera handoff (12-09 11:20 test, then a 2D sim with front and right cameras at ±30°):**
      the yaw holds the leader in its current camera, so a slow sweep (up to 45°/s around the
      wingman) never changes camera and a fast one (90°/s) crosses the 30° wedge in 0.5 s. At
@@ -324,16 +342,16 @@ of it has been flown. `sim_flock.py` covers part of item 3.
      wedge: the track drops after 0.3 s, the watchdog stops the wingman, and a leader that stops
      in the wedge is never seen again (6.4 s unseen in the sim; 1.8 s in flight at 100 s).
      Faster yaw (60°/s) alone did not help; coasting cut it to 1.2 s with no stop.
-7. **Two markers of one drone in one message.** With four markers per drone, two in one view
+8. **Two markers of one drone in one message.** With four markers per drone, two in one view
    (e.g. tail and side, about 0.12 m apart) will be more common than the 13% of 12-04. The node
    uses the first, so the measured position jumps between them. Averaging same-id markers in a
    message is the simple fix; check the effect on the velocity estimate in replay first.
    On 12-16 (tail and side markers): 13% of the leader's messages on both wingmen, 0.16 m
-   apart, ranges within 0.05–0.08 m (median), so the jump is small next to item 1.
-8. **`PSC_JERK_NE` is 5 in the 12-04 log** (10 on 11-25). The x response slowed to 0.68 s, and
+   apart, ranges within 0.05–0.08 m (median), so the jump is small next to item 2.
+9. **`PSC_JERK_NE` is 5 in the 12-04 log** (10 on 11-25). The x response slowed to 0.68 s, and
    the wingman braked about 1.3 s behind its command when the leader stopped, which gave the 1.41 m closest approach.
    Phase margins are still above 35° (x 37°, y 42°, z 54° at damping gain 1.5).
-9. **`max_speed` raised from 1.0 to 1.5 (2026-12-15, flown 12-16).** On 12-16 the flock stayed
+10. **`max_speed` raised from 1.0 to 1.5 (2026-12-15, flown 12-16).** On 12-16 the flock stayed
    together for the whole flight. Commands went above 1.0 m/s for 25 s and 40 s, and closest
    approaches were 1.16 m or more. The leader was a bit slower (p90 1.06, max 1.41 m/s), so
    that is not a clean comparison. 1.0 was below the leader's p90 of 1.1 m/s (11-25; 0.72 on 12-04, max 1.95;
@@ -354,18 +372,18 @@ of it has been flown. `sim_flock.py` covers part of item 3.
      response, dash: closest 1.12 → 0.71 m in one seed, where a different path left the leader in
      a wingman's wedge for 3 s. Three wingmen, 12-15 response, tour: seeds under 1 m 2 → 5. Two
      wingmen, 12-15 response, tour: 0.77 → 1.15 m.
-10. **Pitch-induced vertical exits** (every one up to 11-25 had pitch > 6°; none on 12-04, where
+11. **Pitch-induced vertical exits** (every one up to 11-25 had pitch > 6°; none on 12-04, where
     pitch stayed within ±4°). The ±25° vertical view leaves more room than ±20° did.
-11. **Yaw: closest neighbor centered (2026-12-07, not flown).** `sim_flock.py`, 4 seeds × 3
+12. **Yaw: closest neighbor centered (2026-12-07, not flown).** `sim_flock.py`, 4 seeds × 3
    scenarios × (2 wingmen, 3 wingmen, 2 wingmen at 2.3 m range), against a fixed heading: time
    a wingman sees no neighbor 0–4% vs 0–14%, watchdog stops 2 vs 54, closest approach better in
    7 of 9 cases (e.g. 1.30 vs 0.55 m, 1.58 vs 0.81 m) but worse with two wingmen on the tour
-   (1.15 vs 1.43 m, the wedge case in item 6) and the dash (1.44 vs 1.55 m). Each wingman
+   (1.15 vs 1.43 m, the wedge case in item 7) and the dash (1.44 vs 1.55 m). Each wingman
    turns about 200–280° per 50 s, mostly small corrections from gusts. Untried: a heading that
    clears every neighbor's wedge with a margin, closest to the current heading. Aligning heading
    with the command velocity failed in a 2D sim (2026-12-04): the leader swung 50–65° to the
    outside of a turn into a blind spot.
-12. **Bridge:** add `armed && !landed` to `fc_rdy` (left out on purpose for handheld tests), and fix
+13. **Bridge:** add `armed && !landed` to `fc_rdy` (left out on purpose for handheld tests), and fix
     the shared `buf` that is reused for sends inside parsing.
 
 ## Working agreements
